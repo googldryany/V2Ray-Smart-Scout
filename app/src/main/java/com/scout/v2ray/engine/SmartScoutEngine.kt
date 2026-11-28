@@ -113,7 +113,7 @@ class SmartScoutEngine(private val context: Context) {
             }
 
             updateBucketsLive(foundNodes.values.toList(), countryTotals, countryFails, isFinal = true)
-            _isScanning.value = "Готово! Найдено ${foundNodes.size} рабочих туннелей."
+            _statusText.value = "Готово! Найдено ${foundNodes.size} рабочих туннелей."
             _isScanning.value = false
         }
     }
