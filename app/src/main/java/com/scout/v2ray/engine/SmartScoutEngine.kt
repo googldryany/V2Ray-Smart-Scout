@@ -29,9 +29,12 @@ class SmartScoutEngine(private val context: Context) {
         "https://githubusercontent.com",
         "https://githubusercontent.com",
         "https://githubusercontent.com",
-        "https://t.me",
-        "https://t.me",
-        "https://t.me"
+        "https://githubusercontent.com",
+        "https://githubusercontent.com",
+        "https://githubusercontent.com",
+        "https://githubusercontent.com",
+        "https://githubusercontent.com",
+        "https://githubusercontent.com"
     )
 
     private var scanJob: Job? = null
