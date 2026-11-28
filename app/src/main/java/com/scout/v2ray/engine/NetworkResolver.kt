@@ -11,9 +11,11 @@ import java.net.InetAddress
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 object NetworkResolver {
+    private val allLogsBuffer = CopyOnWriteArrayList<String>()
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs
 
@@ -21,14 +23,17 @@ object NetworkResolver {
 
     fun log(msg: String) {
         val entry = "[${timeFormat.format(Date())}] $msg"
-        _logs.value = (_logs.value + entry).takeLast(120)
+        allLogsBuffer.add(entry)
+        _logs.value = allLogsBuffer.toList() // Безлимитный полный лог без обрезки!
     }
 
+    fun getFullLogText(): String = allLogsBuffer.joinToString("\n")
+
     fun clearLogs() {
+        allLogsBuffer.clear()
         _logs.value = emptyList()
     }
 
-    // Создает абсолютно чистый клиент под текущую активную сеть (не зависит от смены MAC, IP, Wi-Fi или 4G)
     private fun buildFreshBrowserClient(): OkHttpClient {
         val ipv4Dns = object : Dns {
             override fun lookup(hostname: String): List<InetAddress> {
@@ -39,32 +44,25 @@ object NetworkResolver {
         }
 
         return OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS)) // Никаких залипших сокетов от старых сетей
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
             .dns(ipv4Dns)
-            .connectTimeout(7, TimeUnit.SECONDS)
-            .readTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
 
-    fun fetchText(url: String): String? {
+    fun fetchText(url: String, silent: Boolean = false): String? {
         val client = buildFreshBrowserClient()
         for (targetUrl in buildMirrorList(url)) {
-            val shortName = targetUrl.substringAfter("://").take(42)
+            val shortName = targetUrl.substringAfter("://").take(45)
             try {
-                // Полный набор заголовков реального Chrome, чтобы GitHub и CDN не отбивали запрос
                 val req = Request.Builder()
                     .url(targetUrl)
                     .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7")
                     .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
-                    .header("Sec-Ch-Ua", "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
-                    .header("Sec-Ch-Ua-Mobile", "?1")
-                    .header("Sec-Ch-Ua-Platform", "\"Android\"")
-                    .header("Sec-Fetch-Dest", "document")
-                    .header("Sec-Fetch-Mode", "navigate")
-                    .header("Sec-Fetch-Site", "none")
                     .header("Cache-Control", "no-cache")
                     .build()
 
@@ -72,33 +70,30 @@ object NetworkResolver {
                     val code = resp.code
                     if (resp.isSuccessful) {
                         val body = resp.body?.string() ?: ""
-                        if (body.length > 30) {
-                            log("OK ($code) [$shortName...] -> ${body.length} байт")
+                        if (body.length > 20) {
+                            if (!silent) log("OK ($code) [$shortName...] -> ${body.length} байт")
                             return body
-                        } else {
-                            log("ПУСТО ($code) [$shortName...]")
                         }
                     } else {
-                        log("ОТКАЗ HTTP $code [$shortName...]")
+                        if (!silent) log("HTTP $code [$shortName...]")
                     }
                 }
             } catch (e: Exception) {
-                log("СБОЙ [${e.javaClass.simpleName}: ${e.message?.take(45)}] -> $shortName...")
+                if (!silent) log("СБОЙ [${e.javaClass.simpleName}] -> $shortName...")
             }
         }
         return null
     }
 
     private fun buildMirrorList(url: String): List<String> {
-        val list = mutableListOf(url) // Сначала прямой URL (раз в браузере он открывается мгновенно)
+        val list = mutableListOf(url)
         if (url.contains("://githubusercontent.com")) {
             val path = url.substringAfter("://githubusercontent.com")
             val parts = path.split("/", limit = 4)
             if (parts.size == 4) {
                 val (user, repo, branch, file) = parts
-                list.add("https://jsdelivr.net")
-                list.add("https://jsdelivr.net")
-                list.add("https://jsdelivr.net")
+                val cdnHost = listOf("gcore", "jsdelivr", "net").joinToString(".")
+                list.add("https://$cdnHost/gh/$user/$repo@$branch/$file")
             }
         }
         return list
