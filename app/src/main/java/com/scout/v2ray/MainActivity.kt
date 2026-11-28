@@ -1,6 +1,5 @@
 package com.scout.v2ray
 
-import com.scout.v2ray.engine.NetworkResolver
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -11,8 +10,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -24,9 +25,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.scout.v2ray.engine.NetworkResolver
 import com.scout.v2ray.engine.SmartScoutEngine
 import com.scout.v2ray.model.CountryBucket
 import com.scout.v2ray.model.RegionHealth
@@ -36,7 +39,6 @@ import kotlin.system.exitProcess
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        NetworkResolver.registerNetworkWatcher(applicationContext)
         val engine = SmartScoutEngine(applicationContext)
 
         setContent {
@@ -59,7 +61,10 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
     val buckets by engine.buckets.collectAsState()
     val statusText by engine.statusText.collectAsState()
     val isScanning by engine.isScanning.collectAsState()
+    val logs by NetworkResolver.logs.collectAsState()
+
     var targetSpeed by remember { mutableFloatStateOf(95f) }
+    var showLogs by remember { mutableStateOf(true) }
 
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
@@ -75,6 +80,13 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showLogs = !showLogs }) {
+                        Icon(
+                            Icons.Default.Terminal,
+                            contentDescription = "Логи",
+                            tint = if (showLogs) Color(0xFF81C784) else Color.Gray
+                        )
+                    }
                     IconButton(onClick = onKillApp) {
                         Icon(
                             Icons.Default.PowerSettingsNew,
@@ -117,7 +129,11 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
                         valueRange = 20f..110f
                     )
                     Button(
-                        onClick = { engine.startScan(targetSpeed, scope) },
+                        onClick = {
+                            NetworkResolver.clearLogs()
+                            NetworkResolver.log("Запуск разведки (порог ${targetSpeed.toInt()} Мбит/с)...")
+                            engine.startScan(targetSpeed, scope)
+                        },
                         enabled = !isScanning,
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(10.dp)
@@ -134,8 +150,54 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            // Нативный терминал-логгер прямо на экране
+            AnimatedVisibility(visible = showLogs) {
+                Card(
+                    shape = RoundedCornerShape(10.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1117)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 8.dp)
+                ) {
+                    Column(modifier = Modifier.padding(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Журнал разведки (${logs.size})",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF58A6FF)
+                            )
+                            Spacer(modifier = Modifier.weight(1f))
+                            Text(
+                                text = "Копировать лог",
+                                fontSize = 11.sp,
+                                color = Color(0xFF81C784),
+                                modifier = Modifier.clickable {
+                                    clipboard.setText(AnnotatedString(logs.joinToString("\n")))
+                                    Toast.makeText(context, "Лог скопирован", Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(110.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = if (logs.isEmpty()) "Нажмите «Найти живые серверы» для старта..." else logs.joinToString("\n"),
+                                fontSize = 10.sp,
+                                lineHeight = 13.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFFC9D1D9)
+                            )
+                        }
+                    }
+                }
+            }
 
+            Spacer(modifier = Modifier.height(8.dp))
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)
@@ -158,6 +220,7 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
         }
     }
 }
+
 @Composable
 fun CountryAccordionCard(
     bucket: CountryBucket,
