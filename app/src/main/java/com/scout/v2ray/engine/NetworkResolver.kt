@@ -1,5 +1,10 @@
 package com.scout.v2ray.engine
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -9,45 +14,71 @@ import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 object NetworkResolver {
-    private val bootstrapClient = OkHttpClient.Builder()
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(7, TimeUnit.SECONDS)
+    private val sharedPool = ConnectionPool(10, 30, TimeUnit.SECONDS)
+
+    private val baseClient = OkHttpClient.Builder()
+        .connectionPool(sharedPool)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
 
-    // Резервный DoH через AdGuard (стабильно работает в РФ без блокировок)
-    private val adguardDoh = DnsOverHttps.Builder()
-        .client(bootstrapClient)
-        .url("https://adguard-dns.com".toHttpUrl())
+    // Резервный DoH через Google (dns.google работает по 8.8.8.8 без привязки к 1.1.1.1)
+    private val googleDoh = DnsOverHttps.Builder()
+        .client(baseClient)
+        .url("https://dns.google".toHttpUrl())
         .bootstrapDnsHosts(
-            InetAddress.getByName("94.140.14.14"),
-            InetAddress.getByName("94.140.15.15")
+            InetAddress.getByName("8.8.8.8"),
+            InetAddress.getByName("8.8.4.4")
         )
         .build()
 
-    // Гибридный DNS: пробует AdGuard DoH -> при сбое мгновенно берет системный DNS роутера
-    private val resilientDns = object : Dns {
+    // Гибридный DNS: сначала системный DNS текущей сети (Wi-Fi/4G), при сбое -> Google DoH
+    private val adaptiveDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             return try {
-                adguardDoh.lookup(hostname)
-            } catch (_: Exception) {
                 Dns.SYSTEM.lookup(hostname)
+            } catch (_: Exception) {
+                googleDoh.lookup(hostname)
             }
         }
     }
 
-    val smartClient: OkHttpClient = bootstrapClient.newBuilder()
-        .dns(resilientDns)
+    val smartClient: OkHttpClient = baseClient.newBuilder()
+        .dns(adaptiveDns)
         .followRedirects(true)
         .build()
 
-    // Каскадное скачивание через Gcore/Fastly CDN зеркала (проходят без VPN)
+    // Слушатель смены сетей: сбрасывает залипшие сокеты при переключении Wi-Fi <-> 4G или смене роутера
+    fun registerNetworkWatcher(context: Context) {
+        try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    sharedPool.evictAll()
+                }
+
+                override fun onLost(network: Network) {
+                    sharedPool.evictAll()
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    // Сеть сменила транспорт (например, Wi-Fi -> Cellular)
+                }
+            })
+        } catch (_: Exception) {
+        }
+    }
+
+    // Скачивание без VPN: сначала бьем в незаблокированные в РФ CDN-зеркала (Gcore/jsDelivr)
     fun fetchWithMirrors(originalUrl: String): String? {
         val candidates = buildMirrorList(originalUrl)
         for (url in candidates) {
             try {
                 val req = Request.Builder()
                     .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; Mobile) AppleWebKit/537.36")
+                    .header("Cache-Control", "no-cache")
                     .build()
                 smartClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
@@ -58,7 +89,7 @@ object NetworkResolver {
                     }
                 }
             } catch (_: Exception) {
-                // Идем к следующему зеркалу
+                // Мгновенный переход к следующему зеркалу без зависания
             }
         }
         return null
@@ -71,12 +102,13 @@ object NetworkResolver {
             val parts = path.split("/", limit = 4)
             if (parts.size == 4) {
                 val (user, repo, branch, file) = parts
-                // Gcore и jsDelivr ставим ПЕРВЫМИ, так как они открываются из РФ быстрее всего
+                // Зеркала Gcore и jsDelivr доступны из РФ напрямую без VPN
                 list.add("https://jsdelivr.net")
                 list.add("https://jsdelivr.net")
                 list.add("https://jsdelivr.net")
             }
         }
+        // Прямой адрес ставим последним на случай, если VPN уже включен
         list.add(url)
         return list
     }
