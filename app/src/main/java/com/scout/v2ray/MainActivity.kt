@@ -1,9 +1,13 @@
 package com.scout.v2ray
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.scout.v2ray.engine.NetworkResolver
+import com.scout.v2ray.engine.ScoutForegroundService
 import com.scout.v2ray.engine.SmartScoutEngine
 import com.scout.v2ray.model.CountryBucket
 import com.scout.v2ray.model.RegionHealth
@@ -39,13 +44,33 @@ import kotlin.system.exitProcess
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val engine = SmartScoutEngine(applicationContext)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerForActivityResult(ActivityResultContracts.RequestPermission()) {}.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        if (ScoutForegroundService.engineInstance == null) {
+            ScoutForegroundService.engineInstance = SmartScoutEngine(applicationContext)
+        }
+        val engine = ScoutForegroundService.engineInstance!!
 
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 ScoutMainScreen(
                     engine = engine,
+                    onStartBackgroundScan = { speed ->
+                        val intent = Intent(this, ScoutForegroundService::class.java).apply {
+                            action = ScoutForegroundService.ACTION_START
+                            putExtra(ScoutForegroundService.EXTRA_SPEED, speed)
+                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(intent)
+                        } else {
+                            startService(intent)
+                        }
+                    },
                     onKillApp = {
+                        stopService(Intent(this, ScoutForegroundService::class.java))
                         finishAndRemoveTask()
                         exitProcess(0)
                     }
@@ -54,10 +79,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
+fun ScoutMainScreen(
+    engine: SmartScoutEngine,
+    onStartBackgroundScan: (Float) -> Unit,
+    onKillApp: () -> Unit
+) {
     val buckets by engine.buckets.collectAsState()
     val statusText by engine.statusText.collectAsState()
     val isScanning by engine.isScanning.collectAsState()
@@ -66,7 +94,6 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
     var targetSpeed by remember { mutableFloatStateOf(95f) }
     var showLogs by remember { mutableStateOf(true) }
 
-    val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
@@ -131,8 +158,8 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
                     Button(
                         onClick = {
                             NetworkResolver.clearLogs()
-                            NetworkResolver.log("Запуск разведки (порог ${targetSpeed.toInt()} Мбит/с)...")
-                            engine.startScan(targetSpeed, scope)
+                            NetworkResolver.log("Запуск фоновой разведки (порог ${targetSpeed.toInt()} Мбит/с)...")
+                            onStartBackgroundScan(targetSpeed)
                         },
                         enabled = !isScanning,
                         modifier = Modifier.fillMaxWidth(),
@@ -140,7 +167,7 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
                     ) {
                         Icon(Icons.Default.Radar, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (isScanning) "Идет разведка и замер..." else "Найти живые серверы")
+                        Text(if (isScanning) "Работает в фоне (можно свернуть)..." else "Найти живые серверы")
                     }
                 }
             }
@@ -150,7 +177,6 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
-            // Нативный терминал-логгер прямо на экране
             AnimatedVisibility(visible = showLogs) {
                 Card(
                     shape = RoundedCornerShape(10.dp),
@@ -162,31 +188,36 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
                     Column(modifier = Modifier.padding(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "Журнал разведки (${logs.size})",
+                                text = "Полный журнал (${logs.size} строк)",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF58A6FF)
                             )
                             Spacer(modifier = Modifier.weight(1f))
                             Text(
-                                text = "Копировать лог",
+                                text = "Копировать весь лог",
                                 fontSize = 11.sp,
                                 color = Color(0xFF81C784),
                                 modifier = Modifier.clickable {
-                                    clipboard.setText(AnnotatedString(logs.joinToString("\n")))
-                                    Toast.makeText(context, "Лог скопирован", Toast.LENGTH_SHORT).show()
+                                    val fullText = NetworkResolver.getFullLogText()
+                                    clipboard.setText(AnnotatedString(fullText))
+                                    Toast.makeText(context, "Скопировано ${logs.size} строк лога", Toast.LENGTH_SHORT).show()
                                 }
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
+                        val logScroll = rememberScrollState()
+                        LaunchedEffect(logs.size) {
+                            logScroll.scrollTo(logScroll.maxValue)
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(110.dp)
-                                .verticalScroll(rememberScrollState())
+                                .verticalScroll(logScroll)
                         ) {
                             Text(
-                                text = if (logs.isEmpty()) "Нажмите «Найти живые серверы» для старта..." else logs.joinToString("\n"),
+                                text = if (logs.isEmpty()) "Нажмите «Найти живые серверы» для старта..." else logs.takeLast(80).joinToString("\n"),
                                 fontSize = 10.sp,
                                 lineHeight = 13.sp,
                                 fontFamily = FontFamily.Monospace,
@@ -198,6 +229,7 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
             }
 
             Spacer(modifier = Modifier.height(8.dp))
+
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)
@@ -220,7 +252,6 @@ fun ScoutMainScreen(engine: SmartScoutEngine, onKillApp: () -> Unit) {
         }
     }
 }
-
 @Composable
 fun CountryAccordionCard(
     bucket: CountryBucket,
