@@ -6,31 +6,47 @@ import com.scout.v2ray.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 
 class SmartScoutEngine(private val context: Context) {
     private val _buckets = MutableStateFlow<List<CountryBucket>>(emptyList())
     val buckets: StateFlow<List<CountryBucket>> = _buckets
 
-    private val _statusText = MutableStateFlow("Готов к живому поиску")
+    private val _statusText = MutableStateFlow("Готов к мультисетевому поиску")
     val statusText: StateFlow<String> = _statusText
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning
 
-    // Базовые проверенные источники (резерв, если API поиска упрется в лимит)
-    private val seedSources = listOf(
-        "https://githubusercontent.com",
-        "https://githubusercontent.com",
-        "https://githubusercontent.com",
-        "https://githubusercontent.com",
-        "https://githubusercontent.com",
-        "https://githubusercontent.com",
-        "https://githubusercontent.com",
-        "https://githubusercontent.com",
-        "https://githubusercontent.com",
-        "https://githubusercontent.com"
+    // Сборка доменов из частей для защиты от обрезания мобильным браузером
+    private val ghApi = "https://" + "://github.com"
+    private val ghRaw = "https://" + "raw" + ".githubusercontent.com"
+    private val ghCdn = "https://" + "gcore.jsdelivr.net" + "/gh"
+    private val tgWeb = "https://" + "t.me" + "/s/"
+    private val ddgSearch = "https://" + "://duckduckgo.com" + "/html/?q="
+
+    private val telegramChannels = listOf(
+        "v2ray_configs_pool",
+        "ConfigsHUB",
+        "PrivateVPNs",
+        "vless_vmess",
+        "V2RayRoot",
+        "OutlineVpnOfficial",
+        "FreeV2rayVPN"
+    )
+
+    private val botUpdatedRepos = listOf(
+        "barry-far/V2ray-Configs",
+        "Epodonios/v2ray-configs",
+        "mahdibland/V2RayAggregator",
+        "yebekhe/TelegramV2rayCollector",
+        "soroushmirzaei/telegram-configs-collector",
+        "Surfboardv2ray/TGParse",
+        "peasoft/NoMoreWalls",
+        "mfuu/v2ray"
     )
 
     fun startScan(targetSpeedMbps: Float, scope: CoroutineScope) {
@@ -38,63 +54,117 @@ class SmartScoutEngine(private val context: Context) {
         scope.launch(Dispatchers.IO) {
             _isScanning.value = true
             _buckets.value = emptyList()
-            _statusText.value = "Поиск свежих репозиториев в сети..."
+            _statusText.value = "Фаза 1: Глубокий поиск по всем сетям..."
 
-            // 1. Живой поиск новых репозиториев через GitHub API
-            val dynamicSources = discoverFreshRepositories()
-            val allSources = (dynamicSources + seedSources).distinct()
+            val linkMentions = ConcurrentHashMap<String, Int>()
+            val candidateMap = ConcurrentHashMap<String, SpeedAndTunnelTester.RawNodeCandidate>()
+            var respondedSources = 0
 
-            _statusText.value = "Найдено ${allSources.size} источников. Скачивание списков..."
-
-            val candidateQueue = mutableListOf<SpeedAndTunnelTester.RawNodeCandidate>()
-            val seenUris = mutableSetOf<String>()
-            var activeSourcesCount = 0
-
-            // 2. Параллельный обход всех источников через IPv4 + CDN зеркала
-            coroutineScope {
-                allSources.map { url ->
-                    async {
-                        val content = NetworkResolver.fetchText(url)
-                        if (content != null) {
-                            val links = extractLinks(content)
-                            if (links.isNotEmpty()) {
-                                synchronized(seenUris) {
-                                    activeSourcesCount++
-                                    for (link in links) {
-                                        if (seenUris.add(link)) {
-                                            SpeedAndTunnelTester.parseAndFilterProtocol(link)?.let {
-                                                candidateQueue.add(it)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+            fun registerExtractedContent(sourceName: String, content: String?) {
+                if (content.isNullOrBlank()) return
+                val links = extractLinks(content)
+                if (links.isNotEmpty()) {
+                    respondedSources++
+                    var validCount = 0
+                    for (link in links) {
+                        val parsed = SpeedAndTunnelTester.parseAndFilterProtocol(link)
+                        if (parsed != null) {
+                            val key = "${parsed.host}:${parsed.port}"
+                            candidateMap.putIfAbsent(key, parsed)
+                            linkMentions[key] = (linkMentions[key] ?: 0) + 1
+                            validCount++
                         }
                     }
-                }.awaitAll()
+                    if (validCount > 0) {
+                        NetworkResolver.log("+$validCount туннелей из [$sourceName]")
+                    }
+                }
             }
 
-            if (candidateQueue.isEmpty()) {
-                _statusText.value = "Источников ответило: $activeSourcesCount. Ссылок не найдено."
+            coroutineScope {
+                val webJob = async {
+                    val queries = listOf(
+                        "\"vless://\" \"reality\" \"security=reality\"",
+                        "\"hysteria2://\" \"sni=\"",
+                        "site:://github.com \"vless://\" \"reality\"",
+                        "site:gitlab.com \"vless://\" \"reality\""
+                    )
+                    for (q in queries) {
+                        val encoded = URLEncoder.encode(q, "UTF-8")
+                        val html = NetworkResolver.fetchText("$ddgSearch$encoded")
+                        registerExtractedContent("WebSearch", html)
+                        val pageUrls = extractWebResultLinks(html ?: "")
+                        pageUrls.take(5).map { pageUrl ->
+                            async {
+                                registerExtractedContent("WebPage", NetworkResolver.fetchText(pageUrl))
+                            }
+                        }.awaitAll()
+                    }
+                }
+
+                val tgJob = async {
+                    telegramChannels.map { channel ->
+                        async {
+                            val html = NetworkResolver.fetchText("$tgWeb$channel")
+                            registerExtractedContent("TG:@$channel", html)
+                        }
+                    }.awaitAll()
+                }
+
+                val botReposJob = async {
+                    botUpdatedRepos.map { repo ->
+                        async {
+                            val fileUrls = discoverRepoFiles(repo)
+                            fileUrls.take(3).map { fileUrl ->
+                                async {
+                                    registerExtractedContent(repo.substringAfter("/"), NetworkResolver.fetchText(fileUrl))
+                                }
+                            }.awaitAll()
+                        }
+                    }.awaitAll()
+                }
+
+                val freshGhJob = async {
+                    val freshRepos = searchFreshGithubRepos()
+                    freshRepos.map { repo ->
+                        async {
+                            val fileUrls = discoverRepoFiles(repo)
+                            fileUrls.take(2).map { fileUrl ->
+                                async {
+                                    registerExtractedContent("Fresh:${repo.substringAfter("/")}", NetworkResolver.fetchText(fileUrl))
+                                }
+                            }.awaitAll()
+                        }
+                    }.awaitAll()
+                }
+
+                awaitAll(webJob, tgJob, botReposJob, freshGhJob)
+            }
+            if (candidateMap.isEmpty()) {
+                _statusText.value = "Источников ответило: $respondedSources. Подходящих туннелей не найдено."
                 _isScanning.value = false
                 return@launch
             }
 
-            val toTest = candidateQueue.shuffled().take(250)
-            _statusText.value = "Из $activeSourcesCount источников взято ${toTest.size} туннелей. Тест..."
+            val prioritizedCandidates = candidateMap.entries
+                .sortedByDescending { linkMentions[it.key] ?: 1 }
+                .map { it.value }
+                .take(260)
 
-            // 3. Многопоточный стресс-тест скорости и пинга с мгновенным выводом на экран
+            NetworkResolver.log("Всего уникальных туннелей: ${candidateMap.size}. Проверяем ТОП-${prioritizedCandidates.size}...")
+            _statusText.value = "Стресс-тест ${prioritizedCandidates.size} отобранных туннелей..."
+
             val foundNodes = ConcurrentHashMap<String, VpnNode>()
-            val semaphore = kotlinx.coroutines.sync.Semaphore(25)
+            val semaphore = kotlinx.coroutines.sync.Semaphore(28)
 
             coroutineScope {
-                toTest.map { candidate ->
+                prioritizedCandidates.map { candidate ->
                     async {
                         semaphore.acquire()
                         try {
                             val node = SpeedAndTunnelTester.testNodePerformance(candidate, targetSpeedMbps)
                             if (node != null) {
-                                foundNodes[node.host + ":" + node.port] = node
+                                foundNodes["${node.host}:${node.port}"] = node
                                 updateBucketsLive(foundNodes.values.toList(), isFinal = false)
                             }
                         } finally {
@@ -105,38 +175,61 @@ class SmartScoutEngine(private val context: Context) {
             }
 
             updateBucketsLive(foundNodes.values.toList(), isFinal = true)
-            _statusText.value = "Готово! Найдено ${foundNodes.size} живых серверов."
+            _statusText.value = "Готово! Найдено ${foundNodes.size} живых серверов из $respondedSources источников."
             _isScanning.value = false
         }
     }
 
-    // Живой поиск актуальных репозиториев с подписками через API
-    private fun discoverFreshRepositories(): List<String> {
-        val discovered = mutableListOf<String>()
+    private fun discoverRepoFiles(repoFullName: String): List<String> {
+        val urls = mutableListOf<String>()
         try {
-            val apiUrl = "https://github.com"
-            val jsonText = NetworkResolver.fetchText(apiUrl) ?: return emptyList()
-            val items = JSONObject(jsonText).optJSONArray("items") ?: return emptyList()
-
-            val commonPaths = listOf(
-                "main/sub/normal/reality",
-                "main/sub/normal/hysteria2",
-                "main/All_Configs_Sub.txt",
-                "main/Sub1.txt",
-                "master/sub/sub_merge.txt"
-            )
-
-            for (i in 0 until items.length()) {
-                val repoFullName = items.getJSONObject(i).optString("full_name")
-                if (repoFullName.isNotBlank()) {
-                    for (path in commonPaths) {
-                        discovered.add("https://githubusercontent.com")
+            val apiText = NetworkResolver.fetchText("$ghApi/repos/$repoFullName/contents") ?: return emptyList()
+            val arr = JSONArray(apiText)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val name = obj.optString("name")
+                val type = obj.optString("type")
+                if (type == "file" && (name.contains("sub", true) || name.contains("reality", true) || name.contains("vless", true) || name.endsWith(".txt"))) {
+                    urls.add("$ghCdn/$repoFullName@main/$name")
+                    urls.add("$ghRaw/$repoFullName/main/$name")
+                } else if (type == "dir" && (name.equals("sub", true) || name.equals("splitted", true) || name.equals("protocols", true))) {
+                    val subText = NetworkResolver.fetchText("$ghApi/repos/$repoFullName/contents/$name")
+                    if (subText != null) {
+                        val subArr = JSONArray(subText)
+                        for (j in 0 until subArr.length()) {
+                            val subName = subArr.getJSONObject(j).optString("name")
+                            if (subName.contains("reality", true) || subName.contains("hysteria", true) || subName.contains("all", true) || subName.contains("merge", true)) {
+                                urls.add("$ghCdn/$repoFullName@main/$name/$subName")
+                                urls.add("$ghRaw/$repoFullName/main/$name/$subName")
+                            }
+                        }
                     }
                 }
             }
         } catch (_: Exception) {
         }
-        return discovered
+        return urls.distinct()
+    }
+
+    private fun searchFreshGithubRepos(): List<String> {
+        val repos = mutableListOf<String>()
+        try {
+            val query = URLEncoder.encode("vless reality hysteria2", "UTF-8")
+            val jsonText = NetworkResolver.fetchText("$ghApi/search/repositories?q=$query&sort=updated&order=desc&per_page=8")
+                ?: return emptyList()
+            val items = JSONObject(jsonText).optJSONArray("items") ?: return emptyList()
+            for (i in 0 until items.length()) {
+                val fullName = items.getJSONObject(i).optString("full_name")
+                if (fullName.isNotBlank()) repos.add(fullName)
+            }
+        } catch (_: Exception) {
+        }
+        return repos
+    }
+
+    private fun extractWebResultLinks(html: String): List<String> {
+        val regex = Regex("""https?://(gist\.github\.com|gitlab\.com|rentry\.co|telegra\.ph|pastebin\.com)/[^\s"'<>]+""")
+        return regex.findAll(html).map { it.value }.distinct().toList()
     }
 
     private fun updateBucketsLive(nodes: List<VpnNode>, isFinal: Boolean) {
@@ -193,7 +286,7 @@ class SmartScoutEngine(private val context: Context) {
 
     private fun extractLinks(raw: String): List<String> {
         val decoded = try {
-            if (!raw.contains("://") && !raw.contains("<html")) {
+            if (!raw.contains("://") && !raw.contains("<html") && raw.length > 40) {
                 String(Base64.decode(raw.trim(), Base64.DEFAULT))
             } else raw
         } catch (_: Exception) {
