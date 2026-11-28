@@ -1,115 +1,106 @@
 package com.scout.v2ray.engine
 
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import okhttp3.ConnectionPool
 import okhttp3.Dns
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.dnsoverhttps.DnsOverHttps
+import java.net.Inet4Address
 import java.net.InetAddress
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 object NetworkResolver {
-    private val sharedPool = ConnectionPool(10, 30, TimeUnit.SECONDS)
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs
 
-    private val baseClient = OkHttpClient.Builder()
-        .connectionPool(sharedPool)
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
-    // Резервный DoH через Google (dns.google работает по 8.8.8.8 без привязки к 1.1.1.1)
-    private val googleDoh = DnsOverHttps.Builder()
-        .client(baseClient)
-        .url("https://dns.google".toHttpUrl())
-        .bootstrapDnsHosts(
-            InetAddress.getByName("8.8.8.8"),
-            InetAddress.getByName("8.8.4.4")
-        )
-        .build()
+    fun log(msg: String) {
+        val entry = "[${timeFormat.format(Date())}] $msg"
+        _logs.value = (_logs.value + entry).takeLast(120)
+    }
 
-    // Гибридный DNS: сначала системный DNS текущей сети (Wi-Fi/4G), при сбое -> Google DoH
-    private val adaptiveDns = object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> {
-            return try {
-                Dns.SYSTEM.lookup(hostname)
-            } catch (_: Exception) {
-                googleDoh.lookup(hostname)
+    fun clearLogs() {
+        _logs.value = emptyList()
+    }
+
+    // Создает абсолютно чистый клиент под текущую активную сеть (не зависит от смены MAC, IP, Wi-Fi или 4G)
+    private fun buildFreshBrowserClient(): OkHttpClient {
+        val ipv4Dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val all = Dns.SYSTEM.lookup(hostname)
+                val v4 = all.filterIsInstance<Inet4Address>()
+                return v4.ifEmpty { all }
             }
         }
+
+        return OkHttpClient.Builder()
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS)) // Никаких залипших сокетов от старых сетей
+            .dns(ipv4Dns)
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
     }
 
-    val smartClient: OkHttpClient = baseClient.newBuilder()
-        .dns(adaptiveDns)
-        .followRedirects(true)
-        .build()
-
-    // Слушатель смены сетей: сбрасывает залипшие сокеты при переключении Wi-Fi <-> 4G или смене роутера
-    fun registerNetworkWatcher(context: Context) {
-        try {
-            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            cm.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    sharedPool.evictAll()
-                }
-
-                override fun onLost(network: Network) {
-                    sharedPool.evictAll()
-                }
-
-                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                    // Сеть сменила транспорт (например, Wi-Fi -> Cellular)
-                }
-            })
-        } catch (_: Exception) {
-        }
-    }
-
-    // Скачивание без VPN: сначала бьем в незаблокированные в РФ CDN-зеркала (Gcore/jsDelivr)
-    fun fetchWithMirrors(originalUrl: String): String? {
-        val candidates = buildMirrorList(originalUrl)
-        for (url in candidates) {
+    fun fetchText(url: String): String? {
+        val client = buildFreshBrowserClient()
+        for (targetUrl in buildMirrorList(url)) {
+            val shortName = targetUrl.substringAfter("://").take(42)
             try {
+                // Полный набор заголовков реального Chrome, чтобы GitHub и CDN не отбивали запрос
                 val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; Mobile) AppleWebKit/537.36")
+                    .url(targetUrl)
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7")
+                    .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+                    .header("Sec-Ch-Ua", "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"")
+                    .header("Sec-Ch-Ua-Mobile", "?1")
+                    .header("Sec-Ch-Ua-Platform", "\"Android\"")
+                    .header("Sec-Fetch-Dest", "document")
+                    .header("Sec-Fetch-Mode", "navigate")
+                    .header("Sec-Fetch-Site", "none")
                     .header("Cache-Control", "no-cache")
                     .build()
-                smartClient.newCall(req).execute().use { resp ->
+
+                client.newCall(req).execute().use { resp ->
+                    val code = resp.code
                     if (resp.isSuccessful) {
-                        val body = resp.body?.string()
-                        if (!body.isNullOrBlank() && body.length > 40) {
+                        val body = resp.body?.string() ?: ""
+                        if (body.length > 30) {
+                            log("OK ($code) [$shortName...] -> ${body.length} байт")
                             return body
+                        } else {
+                            log("ПУСТО ($code) [$shortName...]")
                         }
+                    } else {
+                        log("ОТКАЗ HTTP $code [$shortName...]")
                     }
                 }
-            } catch (_: Exception) {
-                // Мгновенный переход к следующему зеркалу без зависания
+            } catch (e: Exception) {
+                log("СБОЙ [${e.javaClass.simpleName}: ${e.message?.take(45)}] -> $shortName...")
             }
         }
         return null
     }
 
     private fun buildMirrorList(url: String): List<String> {
-        val list = mutableListOf<String>()
+        val list = mutableListOf(url) // Сначала прямой URL (раз в браузере он открывается мгновенно)
         if (url.contains("://githubusercontent.com")) {
             val path = url.substringAfter("://githubusercontent.com")
             val parts = path.split("/", limit = 4)
             if (parts.size == 4) {
                 val (user, repo, branch, file) = parts
-                // Зеркала Gcore и jsDelivr доступны из РФ напрямую без VPN
                 list.add("https://jsdelivr.net")
                 list.add("https://jsdelivr.net")
                 list.add("https://jsdelivr.net")
             }
         }
-        // Прямой адрес ставим последним на случай, если VPN уже включен
-        list.add(url)
         return list
     }
 }
