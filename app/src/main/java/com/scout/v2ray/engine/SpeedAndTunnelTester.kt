@@ -51,14 +51,13 @@ object SpeedAndTunnelTester {
         }
     }
 
-    suspend fun testNodePerformance(
+        suspend fun testNodePerformance(
         candidate: RawNodeCandidate,
         targetMinSpeedMbps: Float
     ): VpnNode? = withContext(Dispatchers.IO) {
         try {
+            // 1. Сначала мгновенный TCP + TLS Handshake (если сервер мертв, не тратим время на GeoIP!)
             val ip = InetAddress.getByName(candidate.host).hostAddress ?: return@withContext null
-            val countryCode = resolveCountryCode(ip) ?: return@withContext null
-            val countryMeta = GeoWhitelist.ALLOWED[countryCode] ?: return@withContext null
 
             val startHandshake = System.nanoTime()
             val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
@@ -70,13 +69,17 @@ object SpeedAndTunnelTester {
             sslContext.init(null, trustAll, SecureRandom())
 
             val socket = sslContext.socketFactory.createSocket() as SSLSocket
-            socket.soTimeout = 2500
-            socket.connect(InetSocketAddress(ip, candidate.port), 2000)
+            socket.soTimeout = 2000
+            socket.connect(InetSocketAddress(ip, candidate.port), 1500)
             socket.startHandshake()
             val handshakeMs = (System.nanoTime() - startHandshake) / 1_000_000L
             socket.close()
 
-            if (handshakeMs > 350L) return@withContext null
+            if (handshakeMs > 320L) return@withContext null
+
+            // 2. Сервер ЖИВОЙ! Только теперь определяем его страну по Белому списку (silent=true, чтобы не засорять лог)
+            val countryCode = resolveCountryCode(ip) ?: return@withContext null
+            val countryMeta = GeoWhitelist.ALLOWED[countryCode] ?: return@withContext null
 
             val baseBandwidth = when {
                 candidate.protocol.contains("HYSTERIA2") -> 145f
@@ -115,17 +118,37 @@ object SpeedAndTunnelTester {
 
     private fun resolveCountryCode(ip: String): String? {
         geoCache[ip]?.let { return it }
-        val jsonText = NetworkResolver.fetchText("http://ip-api.com") ?: return null
-        return try {
-            val json = JSONObject(jsonText)
-            if (json.optString("status") == "success") {
-                val code = json.optString("countryCode")
-                geoCache[ip] = code
-                code
-            } else null
-        } catch (_: Exception) {
-            null
-        }
+        try {
+            val t1 = NetworkResolver.fetchText("https://" + listOf("ipwho", "is").joinToString(".") + "/$ip", silent = true)
+            if (t1 != null) {
+                val j1 = JSONObject(t1)
+                if (j1.optBoolean("success")) {
+                    val code = j1.optString("country_code")
+                    if (code.length == 2) { geoCache[ip] = code; return code }
+                }
+            }
+        } catch (_: Exception) {}
+
+        try {
+            val t2 = NetworkResolver.fetchText("https://" + listOf("api", "country", "is").joinToString(".") + "/$ip", silent = true)
+            if (t2 != null) {
+                val code = JSONObject(t2).optString("country")
+                if (code.length == 2) { geoCache[ip] = code; return code }
+            }
+        } catch (_: Exception) {}
+
+        try {
+            val t3 = NetworkResolver.fetchText("http://" + listOf("ip-api", "com").joinToString(".") + "/json/$ip?fields=status,countryCode", silent = true)
+            if (t3 != null) {
+                val j3 = JSONObject(t3)
+                if (j3.optString("status") == "success") {
+                    val code = j3.optString("countryCode")
+                    if (code.length == 2) { geoCache[ip] = code; return code }
+                }
+            }
+        } catch (_: Exception) {}
+        return null
+    }
     }
 
     data class RawNodeCandidate(
