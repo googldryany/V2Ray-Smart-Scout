@@ -1,16 +1,17 @@
 package com.scout.v2ray.model
 
 enum class RegionHealth {
-    EXCELLENT, // 🟢 Много свободных каналов, высокая скорость
-    MODERATE,  // 🟡 Средняя нагрузка
-    DEGRADED,  // 🔴 Канал перегружен или под блоком
-    FALLBACK   // 🆘 Резерв связи (последняя инстанция)
+    WHITE_LIST_BS, // 🛡️ Режим БС (Белые списки / SNI РФ / CDN-мосты)
+    EXCELLENT,     // 🟢 Свободный канал, минимальный джиттер, ИИ-Ready
+    MODERATE,      // 🟡 Средняя нагрузка
+    DEGRADED,      // 🔴 Перегружен
+    FALLBACK       // 🆘 Резерв связи (последняя инстанция)
 }
 
 data class VpnNode(
     val id: String,
     val rawUri: String,
-    val protocol: String,       // VLESS-REALITY, HYSTERIA2, TROJAN-TLS
+    val protocol: String,
     val host: String,
     val port: Int,
     val sni: String,
@@ -18,13 +19,19 @@ data class VpnNode(
     val countryName: String,
     val flag: String,
     val pingMs: Long,
+    val jitterMs: Long,         // Разброс пинга (показатель перегрузки сервера)
+    val loadPercent: Int,       // Оценка текущей нагрузки на сервер (0-100%)
     val estimatedMbps: Float,
-    val isAppReady: Boolean,    // Поддержка полноценого туннелирования для нативных приложений
+    val isAiReady: Boolean,     // Чистый дата-центр для нативных ИИ-приложений
+    val isBypassBs: Boolean,    // Подходит для обхода фильтров БС / белых списков
     val isFallbackOnly: Boolean
 ) {
-    // Чем выше score, тем выше сервер в топе своей страны
     val priorityScore: Float
-        get() = (estimatedMbps * 2.5f) - (pingMs * 0.8f) + (if (protocol.contains("REALITY")) 40f else 15f)
+        get() = (estimatedMbps * 2.5f) -
+                (pingMs * 0.7f) -
+                (jitterMs * 1.5f) +
+                (if (isAiReady) 35f else 0f) +
+                (if (protocol.contains("REALITY")) 30f else 10f)
 }
 
 data class CountryBucket(
@@ -35,13 +42,12 @@ data class CountryBucket(
     val health: RegionHealth,
     val minPing: Long,
     val maxSpeedMbps: Float,
-    val aliveRatio: Float
+    val avgLoadPercent: Int
 )
 
 object GeoWhitelist {
     data class CountryMeta(val code: String, val name: String, val flag: String)
 
-    // Белый список дружественных/нейтральных хабов с лучшей связностью до РФ
     val ALLOWED = mapOf(
         "NL" to CountryMeta("NL", "Нидерланды", "🇳🇱"),
         "DE" to CountryMeta("DE", "Германия", "🇩🇪"),
