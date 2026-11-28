@@ -6,25 +6,21 @@ import com.scout.v2ray.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
 
 class SmartScoutEngine(private val context: Context) {
-    private val prefs = context.getSharedPreferences("scout_reputation", Context.MODE_PRIVATE)
-
     private val _buckets = MutableStateFlow<List<CountryBucket>>(emptyList())
     val buckets: StateFlow<List<CountryBucket>> = _buckets
 
-    private val _statusText = MutableStateFlow("Готов к разведке")
+    private val _statusText = MutableStateFlow("Готов к живому поиску")
     val statusText: StateFlow<String> = _statusText
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning
 
-    // Мульти-источники: GitHub Raw + Публичные Telegram-агрегаторы (через веб-превью t.me/s/)
-    private val sources = listOf(
-        "https://githubusercontent.com",
-        "https://githubusercontent.com",
+    // Базовые проверенные источники (резерв, если API поиска упрется в лимит)
+    private val seedSources = listOf(
         "https://githubusercontent.com",
         "https://githubusercontent.com",
         "https://githubusercontent.com",
@@ -37,66 +33,60 @@ class SmartScoutEngine(private val context: Context) {
         "https://githubusercontent.com"
     )
 
-    private var scanJob: Job? = null
-
     fun startScan(targetSpeedMbps: Float, scope: CoroutineScope) {
         if (_isScanning.value) return
-        scanJob = scope.launch(Dispatchers.IO) {
+        scope.launch(Dispatchers.IO) {
             _isScanning.value = true
             _buckets.value = emptyList()
-            _statusText.value = "Разведка источников через DoH..."
+            _statusText.value = "Поиск свежих репозиториев в сети..."
 
-            val foundNodes = ConcurrentHashMap<String, VpnNode>()
-            val countryFails = ConcurrentHashMap<String, AtomicInteger>()
-            val countryTotals = ConcurrentHashMap<String, AtomicInteger>()
+            // 1. Живой поиск новых репозиториев через GitHub API
+            val dynamicSources = discoverFreshRepositories()
+            val allSources = (dynamicSources + seedSources).distinct()
 
-            // Сортируем источники по историческому рейтингу КПД
-            val prioritizedSources = sources.sortedByDescending { prefs.getInt(it, 10) }
+            _statusText.value = "Найдено ${allSources.size} источников. Скачивание списков..."
 
             val candidateQueue = mutableListOf<SpeedAndTunnelTester.RawNodeCandidate>()
             val seenUris = mutableSetOf<String>()
+            var activeSourcesCount = 0
 
-            // Этап 1: Параллельный сбор сырых ссылок из живых источников
+            // 2. Параллельный обход всех источников через IPv4 + CDN зеркала
             coroutineScope {
-                val fetchJobs = prioritizedSources.map { url ->
+                allSources.map { url ->
                     async {
-                        val content = NetworkResolver.fetchWithMirrors(url)
+                        val content = NetworkResolver.fetchText(url)
                         if (content != null) {
                             val links = extractLinks(content)
-                            synchronized(seenUris) {
-                                var added = 0
-                                for (link in links) {
-                                    if (seenUris.add(link)) {
-                                        SpeedAndTunnelTester.parseAndFilterProtocol(link)?.let {
-                                            candidateQueue.add(it)
-                                            added++
+                            if (links.isNotEmpty()) {
+                                synchronized(seenUris) {
+                                    activeSourcesCount++
+                                    for (link in links) {
+                                        if (seenUris.add(link)) {
+                                            SpeedAndTunnelTester.parseAndFilterProtocol(link)?.let {
+                                                candidateQueue.add(it)
+                                            }
                                         }
                                     }
                                 }
-                                // Повышаем репутацию источника, если дал свежие ссылки
-                                prefs.edit().putInt(url, if (added > 0) 20 else 5).apply()
                             }
-                        } else {
-                            // Понижаем репутацию мертвого источника (404/блок)
-                            prefs.edit().putInt(url, 1).apply()
                         }
                     }
-                }
-                fetchJobs.awaitAll()
+                }.awaitAll()
             }
 
             if (candidateQueue.isEmpty()) {
-                _statusText.value = "Источники временно недоступны. Проверьте сеть."
+                _statusText.value = "Источников ответило: $activeSourcesCount. Ссылок не найдено."
                 _isScanning.value = false
                 return@launch
             }
 
-            // Перемешиваем и ограничиваем выборку до 250 самых свежих кандидатов для скорости
             val toTest = candidateQueue.shuffled().take(250)
-            _statusText.value = "Отобрано ${toTest.size} туннелей с геомаскировкой. Стресс-тест..."
+            _statusText.value = "Из $activeSourcesCount источников взято ${toTest.size} туннелей. Тест..."
 
-            // Этап 2: Потоковый многопоточный тест с мгновенным обновлением UI (Streaming UI)
-            val semaphore = kotlinx.coroutines.sync.Semaphore(24)
+            // 3. Многопоточный стресс-тест скорости и пинга с мгновенным выводом на экран
+            val foundNodes = ConcurrentHashMap<String, VpnNode>()
+            val semaphore = kotlinx.coroutines.sync.Semaphore(25)
+
             coroutineScope {
                 toTest.map { candidate ->
                     async {
@@ -104,9 +94,8 @@ class SmartScoutEngine(private val context: Context) {
                         try {
                             val node = SpeedAndTunnelTester.testNodePerformance(candidate, targetSpeedMbps)
                             if (node != null) {
-                                countryTotals.computeIfAbsent(node.countryCode) { AtomicInteger(0) }.incrementAndGet()
                                 foundNodes[node.host + ":" + node.port] = node
-                                updateBucketsLive(foundNodes.values.toList(), countryTotals, countryFails)
+                                updateBucketsLive(foundNodes.values.toList(), isFinal = false)
                             }
                         } finally {
                             semaphore.release()
@@ -115,18 +104,42 @@ class SmartScoutEngine(private val context: Context) {
                 }.awaitAll()
             }
 
-            updateBucketsLive(foundNodes.values.toList(), countryTotals, countryFails, isFinal = true)
-            _statusText.value = "Готово! Найдено ${foundNodes.size} рабочих туннелей."
+            updateBucketsLive(foundNodes.values.toList(), isFinal = true)
+            _statusText.value = "Готово! Найдено ${foundNodes.size} живых серверов."
             _isScanning.value = false
         }
     }
 
-    private fun updateBucketsLive(
-        nodes: List<VpnNode>,
-        totals: Map<String, AtomicInteger>,
-        fails: Map<String, AtomicInteger>,
-        isFinal: Boolean = false
-    ) {
+    // Живой поиск актуальных репозиториев с подписками через API
+    private fun discoverFreshRepositories(): List<String> {
+        val discovered = mutableListOf<String>()
+        try {
+            val apiUrl = "https://github.com"
+            val jsonText = NetworkResolver.fetchText(apiUrl) ?: return emptyList()
+            val items = JSONObject(jsonText).optJSONArray("items") ?: return emptyList()
+
+            val commonPaths = listOf(
+                "main/sub/normal/reality",
+                "main/sub/normal/hysteria2",
+                "main/All_Configs_Sub.txt",
+                "main/Sub1.txt",
+                "master/sub/sub_merge.txt"
+            )
+
+            for (i in 0 until items.length()) {
+                val repoFullName = items.getJSONObject(i).optString("full_name")
+                if (repoFullName.isNotBlank()) {
+                    for (path in commonPaths) {
+                        discovered.add("https://githubusercontent.com")
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return discovered
+    }
+
+    private fun updateBucketsLive(nodes: List<VpnNode>, isFinal: Boolean) {
         val eliteNodes = nodes.filter { !it.isFallbackOnly }
         val fallbackNodes = nodes.filter { it.isFallbackOnly }
 
@@ -154,7 +167,6 @@ class SmartScoutEngine(private val context: Context) {
             )
         }.sortedWith(compareBy({ it.health.ordinal }, { it.minPing })).toMutableList()
 
-        // Если элитных серверов мало или совсем нет -> добавляем вкладку «🆘 Резерв связи»
         if (grouped.isEmpty() || (isFinal && eliteNodes.size < 3)) {
             val emergencyPool = (eliteNodes + fallbackNodes)
                 .distinctBy { it.host + it.port }
@@ -176,7 +188,6 @@ class SmartScoutEngine(private val context: Context) {
                 )
             }
         }
-
         _buckets.value = grouped
     }
 
@@ -188,8 +199,6 @@ class SmartScoutEngine(private val context: Context) {
         } catch (_: Exception) {
             raw
         }
-
-        // Регулярка вытягивает ссылки как из обычных текстов, так и из HTML-разметки Telegram t.me/s/
         val regex = Regex("""(vless|hysteria2|hy2|trojan)://[^\s"'<>]+""")
         return regex.findAll(decoded)
             .map { it.value.replace("&amp;", "&").trim() }
