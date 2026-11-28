@@ -1,5 +1,6 @@
 package com.scout.v2ray
 
+import com.scout.v2ray.engine.NetworkResolver
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -35,6 +36,7 @@ import kotlin.system.exitProcess
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        NetworkResolver.registerNetworkWatcher(applicationContext)
         val engine = SmartScoutEngine(applicationContext)
 
         setContent {
