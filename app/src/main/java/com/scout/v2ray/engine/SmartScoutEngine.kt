@@ -6,8 +6,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import org.json.JSONObject
-import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -22,33 +20,48 @@ class SmartScoutEngine(private val context: Context) {
     val isScanning: StateFlow<Boolean> = _isScanning
 
     private val ghWeb = "https://" + listOf("github", "com").joinToString(".")
-    private val ghApi = "https://" + listOf("api", "github", "com").joinToString(".")
     private val ghRaw = "https://" + listOf("raw", "githubusercontent", "com").joinToString(".")
     private val ghCdn = "https://" + listOf("gcore", "jsdelivr", "net").joinToString(".") + "/gh"
+    private val gistWeb = "https://" + listOf("gist", "github", "com").joinToString(".")
+    private val gitlabApi = "https://" + listOf("gitlab", "com").joinToString(".") + "/api/v4/projects"
 
     private val linkRegex = Regex("""(vless|hysteria2|hy2|trojan)://[^\s"'<>]+""")
 
-    fun startScan(targetSpeedMbps: Float, scope: CoroutineScope) {
+    private val directSeedStreams = listOf(
+        "$ghCdn/whoahaow/rjsxrd@main/github/v2ray/url",
+        "$ghCdn/whoahaow/rjsxrd@main/github/v2ray/bypass",
+        "$ghCdn/barry-far/V2ray-Configs@main/Sub1.txt",
+        "$ghCdn/barry-far/V2ray-Configs@main/Sub2.txt",
+        "$ghCdn/Epodonios/v2ray-configs@main/All_Configs_Sub.txt",
+        "$ghCdn/mahdibland/V2RayAggregator@master/sub/sub_merge.txt",
+        "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/reality",
+        "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/hysteria2",
+        "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/reality",
+        "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/hysteria",
+        "$ghCdn/Surfboardv2ray/TGParse@main/splitted/reality",
+        "$ghCdn/Surfboardv2ray/TGParse@main/splitted/hysteria2",
+        "$ghCdn/MrMohebi/xray-proxy-grabber-telegram@master/collected-proxies/row-url/all.txt",
+        "$ghCdn/ALIILAPRO/v2rayNG-Config@main/sub.txt"
+    )
+        fun startScan(targetSpeedMbps: Float, scope: CoroutineScope) {
         if (_isScanning.value) return
         scope.launch(Dispatchers.IO) {
             _isScanning.value = true
             _buckets.value = emptyList()
-            _statusText.value = "Фаза 1: Поиск источников, БС-мостов и списков..."
+            _statusText.value = "Фаза 1: Разведка GitHub, GitLab, Gist и БС-мостов..."
 
-            // Очередь на 2500 кандидатов для глубокого просеивания больших баз
-            val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = 2500)
+            val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = 3000)
             val seenNodes = ConcurrentHashMap.newKeySet<String>()
             val foundNodes = ConcurrentHashMap<String, VpnNode>()
             val visitedUrls = ConcurrentHashMap.newKeySet<String>()
             val queuedCounter = AtomicInteger(0)
             val filesProcessed = AtomicInteger(0)
 
-            // Потоковый обработчик файла (переваривает файлы до 500 МБ без переполнения памяти)
             fun streamSubscriptionFile(url: String) {
                 if (!visitedUrls.add(url)) return
                 var addedFromFile = 0
                 val success = NetworkResolver.streamLinesWithMirrors(url) { line ->
-                    if (queuedCounter.get() >= 2500) return@streamLinesWithMirrors
+                    if (queuedCounter.get() >= 3000) return@streamLinesWithMirrors
                     for (match in linkRegex.findAll(line)) {
                         val cleanUri = match.value.replace("&amp;", "&").trim()
                         val parsed = SpeedAndTunnelTester.parseAndFilterProtocol(cleanUri)
@@ -63,21 +76,20 @@ class SmartScoutEngine(private val context: Context) {
                 if (success) {
                     filesProcessed.incrementAndGet()
                     if (addedFromFile > 0) {
-                        NetworkResolver.log("+$addedFromFile туннелей из потока: ${url.substringAfter("://").take(38)}")
+                        NetworkResolver.log("+$addedFromFile туннелей: ${url.substringAfter("://").take(40)}")
                     }
                 }
             }
 
-            // 35 параллельных воркеров проверки: мгновенно тестируют и поднимают лучшие наверх экрана!
             val testersJob = launch {
-                val workers = List(35) {
+                val workers = List(38) {
                     launch {
                         for (candidate in testQueue) {
                             val node = SpeedAndTunnelTester.testNodePerformance(candidate, targetSpeedMbps)
                             if (node != null) {
                                 foundNodes["${node.host}:${node.port}"] = node
                                 updateBucketsLive(foundNodes.values.toList(), isFinal = false)
-                                _statusText.value = "Найдено ${foundNodes.size} живых (проверено потоков: ${filesProcessed.get()})..."
+                                _statusText.value = "Найдено ${foundNodes.size} живых (потоков: ${filesProcessed.get()})..."
                             }
                         }
                     }
@@ -85,54 +97,75 @@ class SmartScoutEngine(private val context: Context) {
                 workers.joinAll()
             }
 
-            // Мозг-разведчик: ищет обычные списки + специальные списки для обхода БС / белых списков
             val scoutJob = launch {
-                val searchTopics = listOf(
-                    "vless+reality+sub",
-                    "hysteria2+subscription",
-                    "v2ray+bypass+russia",
-                    "vless+whitelist+cdn"
-                )
                 val discoveredRepos = ConcurrentHashMap.newKeySet<String>()
-
-                // Проверенные репозитории с поддержкой обхода белых списков (БС) и свежими нодами
-                discoveredRepos.add("whoahaow/rjsxrd")
-                discoveredRepos.add("barry-far/V2ray-Configs")
-                discoveredRepos.add("Epodonios/v2ray-configs")
-                discoveredRepos.add("yebekhe/TelegramV2rayCollector")
-                discoveredRepos.add("soroushmirzaei/telegram-configs-collector")
+                discoveredRepos.addAll(
+                    listOf(
+                        "whoahaow/rjsxrd",
+                        "barry-far/V2ray-Configs",
+                        "Epodonios/v2ray-configs",
+                        "yebekhe/TelegramV2rayCollector",
+                        "soroushmirzaei/telegram-configs-collector",
+                        "aviamastersgh/vpn-free-russia",
+                        "Edsel-Rahimi/Ariston",
+                        "cbusifabcap/daily_free_vpn"
+                    )
+                )
 
                 coroutineScope {
-                    searchTopics.map { query ->
-                        async {
-                            val html = NetworkResolver.fetchText("$ghWeb/search?q=$query&type=repositories&s=updated&o=desc")
-                            if (html != null) {
-                                extractRepoNamesFromHtml(html).take(6).forEach { discoveredRepos.add(it) }
-                            }
-                        }
-                    }.awaitAll()
+                    val seedsJob = async {
+                        directSeedStreams.map { seedUrl ->
+                            async { streamSubscriptionFile(seedUrl) }
+                        }.awaitAll()
+                    }
 
-                    async {
+                    val ghSearchJob = async {
+                        val searchTopics = listOf(
+                            "vless+reality+sub",
+                            "hysteria2+subscription",
+                            "v2ray+bypass+russia",
+                            "vless+whitelist+cdn"
+                        )
+                        searchTopics.map { query ->
+                            async {
+                                val html = NetworkResolver.fetchText("$ghWeb/search?q=$query&type=repositories&s=updated&o=desc")
+                                if (html != null) {
+                                    extractRepoNamesFromHtml(html).take(8).forEach { discoveredRepos.add(it) }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+
+                    val gistJob = async {
+                        val gistHtml = NetworkResolver.fetchText("$gistWeb/search?q=vless+reality&s=updated")
+                        if (gistHtml != null) {
+                            extractSubscriptionFileUrls(gistHtml).take(8).map { gistUrl ->
+                                async { streamSubscriptionFile(gistUrl) }
+                            }.awaitAll()
+                        }
+                    }
+
+                    val gitlabJob = async {
                         try {
-                            val q = URLEncoder.encode("vless reality hysteria2", "UTF-8")
-                            val apiJson = NetworkResolver.fetchText("$ghApi/search/repositories?q=$q&sort=updated&order=desc&per_page=8")
-                            if (apiJson != null) {
-                                val items = JSONObject(apiJson).optJSONArray("items")
-                                if (items != null) {
-                                    for (i in 0 until items.length()) {
-                                        val name = items.getJSONObject(i).optString("full_name")
-                                        if (name.isNotBlank()) discoveredRepos.add(name)
-                                    }
+                            val glJson = NetworkResolver.fetchText("$gitlabApi?search=v2ray&order_by=last_activity_at&per_page=6")
+                            if (glJson != null) {
+                                val regexWeb = Regex(""""web_url":"(https://[^"]+)"""")
+                                regexWeb.findAll(glJson).take(5).forEach { m ->
+                                    val projectUrl = m.groupValues
+                                    streamSubscriptionFile("$projectUrl/-/raw/main/sub.txt")
+                                    streamSubscriptionFile("$projectUrl/-/raw/main/README.md")
                                 }
                             }
                         } catch (_: Exception) {}
-                    }.await()
+                    }
+
+                    awaitAll(seedsJob, ghSearchJob, gistJob, gitlabJob)
                 }
 
-                NetworkResolver.log("Обнаружено ${discoveredRepos.size} активных баз. Извлекаем ссылки на потоки...")
+                NetworkResolver.log("Разведка нашла ${discoveredRepos.size} активных баз. Читаем их README...")
 
                 coroutineScope {
-                    discoveredRepos.take(18).map { repo ->
+                    discoveredRepos.take(22).map { repo ->
                         async {
                             val readmeText = NetworkResolver.fetchText("$ghCdn/$repo@main/README.md")
                                 ?: NetworkResolver.fetchText("$ghCdn/$repo@master/README.md")
@@ -140,10 +173,12 @@ class SmartScoutEngine(private val context: Context) {
 
                             if (readmeText != null) {
                                 val extractedSubs = extractSubscriptionFileUrls(readmeText)
-                                NetworkResolver.log("Из [$repo] взято ${extractedSubs.size} ссылок на потоки")
-                                extractedSubs.take(6).map { subUrl ->
-                                    async { streamSubscriptionFile(subUrl) }
-                                }.awaitAll()
+                                if (extractedSubs.isNotEmpty()) {
+                                    NetworkResolver.log("Из [$repo] добыто ${extractedSubs.size} ссылок на потоки")
+                                    extractedSubs.take(6).map { subUrl ->
+                                        async { streamSubscriptionFile(subUrl) }
+                                    }.awaitAll()
+                                }
                             }
                         }
                     }.awaitAll()
@@ -175,7 +210,10 @@ class SmartScoutEngine(private val context: Context) {
                         lower.contains("gitlab") ||
                         lower.contains("gist") ||
                         lower.contains("workers.dev") ||
-                        lower.contains("pages.dev")
+                        lower.contains("pages.dev") ||
+                        lower.contains("codeberg") ||
+                        lower.contains("rentry") ||
+                        lower.contains("pastebin")
                 val isSubFile = lower.endsWith(".txt") ||
                         lower.contains("sub") ||
                         lower.contains("reality") ||
@@ -184,7 +222,8 @@ class SmartScoutEngine(private val context: Context) {
                         lower.contains("bypass") ||
                         lower.contains("white") ||
                         lower.contains("base64") ||
-                        lower.contains("merge")
+                        lower.contains("merge") ||
+                        lower.contains("raw")
                 val notImageOrDoc = !lower.endsWith(".png") &&
                         !lower.endsWith(".jpg") &&
                         !lower.endsWith(".svg") &&
@@ -212,7 +251,6 @@ class SmartScoutEngine(private val context: Context) {
     private fun updateBucketsLive(nodes: List<VpnNode>, isFinal: Boolean) {
         val resultBuckets = mutableListOf<CountryBucket>()
 
-        // Эшелон 1: Специальная вкладка «🛡️ Режим БС (Белые списки / CDN-мосты)»
         val bsNodes = nodes.filter { it.isBypassBs }
             .sortedByDescending { it.priorityScore }
             .take(25)
@@ -232,7 +270,6 @@ class SmartScoutEngine(private val context: Context) {
             )
         }
 
-        // Эшелон 2: Страны из Белого списка (отсортированы по нагрузке, пингу и скорости)
         val eliteNodes = nodes.filter { !it.isFallbackOnly }
         val countryBuckets = eliteNodes.groupBy { it.countryCode }.mapNotNull { (code, list) ->
             val meta = GeoWhitelist.ALLOWED[code] ?: return@mapNotNull null
@@ -261,7 +298,6 @@ class SmartScoutEngine(private val context: Context) {
 
         resultBuckets.addAll(countryBuckets)
 
-        // Эшелон 3: «🆘 Резерв связи» (если элитных серверов мало или совсем нет)
         val fallbackNodes = nodes.filter { it.isFallbackOnly }
         if (countryBuckets.isEmpty() || (isFinal && eliteNodes.size < 3)) {
             val emergencyPool = (eliteNodes + fallbackNodes)
@@ -288,4 +324,3 @@ class SmartScoutEngine(private val context: Context) {
         _buckets.value = resultBuckets
     }
 }
-    
