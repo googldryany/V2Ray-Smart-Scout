@@ -102,7 +102,7 @@ fun ScoutMainScreen(
             TopAppBar(
                 title = {
                     Column {
-                        Text("V2Ray Smart Scout", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        Text("V2Ray Smart Scout Pro", fontWeight = FontWeight.Bold, fontSize = 18.sp)
                         Text(statusText, fontSize = 12.sp, color = Color(0xFF90CAF9))
                     }
                 },
@@ -158,7 +158,7 @@ fun ScoutMainScreen(
                     Button(
                         onClick = {
                             NetworkResolver.clearLogs()
-                            NetworkResolver.log("Запуск фоновой разведки (порог ${targetSpeed.toInt()} Мбит/с)...")
+                            NetworkResolver.log("Запуск Pro-разведки (порог ${targetSpeed.toInt()} Мбит/с, потоки до 500 МБ)...")
                             onStartBackgroundScan(targetSpeed)
                         },
                         enabled = !isScanning,
@@ -213,7 +213,7 @@ fun ScoutMainScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(110.dp)
+                                .height(100.dp)
                                 .verticalScroll(logScroll)
                         ) {
                             Text(
@@ -258,13 +258,16 @@ fun CountryAccordionCard(
     onCopySingle: (VpnNode) -> Unit,
     onCopyCountryAll: (List<VpnNode>) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(bucket.health == RegionHealth.FALLBACK) }
+    var expanded by remember {
+        mutableStateOf(bucket.health == RegionHealth.WHITE_LIST_BS || bucket.health == RegionHealth.FALLBACK)
+    }
 
     val indicatorColor = when (bucket.health) {
-        RegionHealth.EXCELLENT -> Color(0xFF4CAF50)
-        RegionHealth.MODERATE -> Color(0xFFFFB300)
-        RegionHealth.DEGRADED -> Color(0xFFE53935)
-        RegionHealth.FALLBACK -> Color(0xFF29B6F6)
+        RegionHealth.WHITE_LIST_BS -> Color(0xFFAB47BC) // Фиолетовый: Режим БС / Белые списки
+        RegionHealth.EXCELLENT -> Color(0xFF4CAF50)     // Зеленый: Свободен, ИИ-Ready
+        RegionHealth.MODERATE -> Color(0xFFFFB300)      // Желтый: Средняя нагрузка
+        RegionHealth.DEGRADED -> Color(0xFFE53935)      // Красный: Перегруз
+        RegionHealth.FALLBACK -> Color(0xFF29B6F6)      // Голубой: Резерв связи
     }
 
     Card(
@@ -275,7 +278,7 @@ fun CountryAccordionCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(indicatorColor.copy(alpha = 0.14f))
+                    .background(indicatorColor.copy(alpha = 0.16f))
                     .clickable { expanded = !expanded }
                     .padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -294,7 +297,7 @@ fun CountryAccordionCard(
                         fontSize = 15.sp
                     )
                     Text(
-                        text = "До ${bucket.maxSpeedMbps.toInt()} Мбит/с • Мин. пинг ${bucket.minPing} мс",
+                        text = "До ${bucket.maxSpeedMbps.toInt()} Мбит • Мин. ${bucket.minPing} мс • Нагрузка ~${bucket.avgLoadPercent}%",
                         fontSize = 11.sp,
                         color = Color.LightGray
                     )
@@ -320,19 +323,37 @@ fun CountryAccordionCard(
 
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    OutlinedButton(
-                        onClick = { onCopyCountryAll(bucket.nodes) },
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Копировать все (${bucket.nodes.size}) для v2ray", fontSize = 12.sp)
+                        OutlinedButton(
+                            onClick = { onCopyCountryAll(bucket.nodes.take(5)) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text("ТОП-5 лучших", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { onCopyCountryAll(bucket.nodes) },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Все (${bucket.nodes.size})", fontSize = 11.sp)
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(6.dp))
 
                     bucket.nodes.forEach { node ->
+                        val loadColor = when {
+                            node.loadPercent <= 35 -> Color(0xFF81C784)
+                            node.loadPercent <= 65 -> Color(0xFFFFD54F)
+                            else -> Color(0xFFE57373)
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -342,16 +363,34 @@ fun CountryAccordionCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = "${node.protocol} • ${node.host}",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (node.isAiReady) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "🤖 ИИ",
+                                            fontSize = 10.sp,
+                                            color = Color(0xFF64B5F6),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
                                 Text(
-                                    text = "${node.protocol} • ${node.host}",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                                    text = "⚡ ~${node.estimatedMbps.toInt()} Мбит | ⏱ ${node.pingMs} мс | Нагр. ${node.loadPercent}%",
+                                    fontSize = 11.sp,
+                                    color = loadColor,
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "⚡ ~${node.estimatedMbps.toInt()} Мбит/с  |  ⏱ ${node.pingMs} мс  |  SNI: ${node.sni}",
-                                    fontSize = 11.sp,
-                                    color = Color(0xFF81C784),
+                                    text = "SNI: ${node.sni}",
+                                    fontSize = 10.sp,
+                                    color = Color.Gray,
                                     maxLines = 1
                                 )
                             }
