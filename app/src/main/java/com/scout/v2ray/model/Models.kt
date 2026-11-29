@@ -19,17 +19,18 @@ data class VpnNode(
     val countryName: String,
     val flag: String,
     val pingMs: Long,
-    val jitterMs: Long,         // Разброс пинга (показатель перегрузки сервера)
-    val loadPercent: Int,       // Оценка текущей нагрузки на сервер (0-100%)
+    val jitterMs: Long,
+    val loadPercent: Int,
     val estimatedMbps: Float,
-    val isAiReady: Boolean,     // Чистый дата-центр для нативных ИИ-приложений
-    val isBypassBs: Boolean,    // Подходит для обхода фильтров БС / белых списков
+    val isAiReady: Boolean,
+    val isBypassBs: Boolean,
     val isFallbackOnly: Boolean
 ) {
     val priorityScore: Float
         get() = (estimatedMbps * 2.5f) -
                 (pingMs * 0.7f) -
-                (jitterMs * 1.5f) +
+                (jitterMs * 1.5f) -
+                (loadPercent * 0.4f) +
                 (if (isAiReady) 35f else 0f) +
                 (if (protocol.contains("REALITY")) 30f else 10f)
 }
