@@ -31,7 +31,6 @@ class SmartScoutEngine(private val context: Context) {
 
     private val linkRegex = Regex("""(vless|hysteria2|hy2|trojan)://[^\s"'<>]+""")
 
-    // Мировой пул агрегаторов (включая глобальные пулы и репосты со всего мира)
     private val globalWorldStreams = listOf(
         "$ghCdn/whoahaow/rjsxrd@main/github/v2ray/url",
         "$ghCdn/whoahaow/rjsxrd@main/github/v2ray/bypass",
@@ -64,10 +63,9 @@ class SmartScoutEngine(private val context: Context) {
         prefs.edit().putString("user_urls", cleaned).apply()
     }
 
-    private fun getCustomSourcesList(): List<String> {
-        return getCustomSourcesText().lines().filter { it.isNotBlank() }
-    }
-        fun startScan(targetSpeedMbps: Float, scope: CoroutineScope) {
+    private fun getCustomSourcesList(): List<String> =
+        getCustomSourcesText().lines().filter { it.isNotBlank() }
+    fun startScan(targetSpeedMbps: Float, scope: CoroutineScope) {
         if (_isScanning.value) return
         scope.launch(Dispatchers.IO) {
             _isScanning.value = true
@@ -106,7 +104,6 @@ class SmartScoutEngine(private val context: Context) {
                 }
             }
 
-            // 40 параллельных воркеров проверки
             val testersJob = launch {
                 val workers = List(40) {
                     launch {
@@ -122,7 +119,6 @@ class SmartScoutEngine(private val context: Context) {
                 }
                 workers.joinAll()
             }
-
             val scoutJob = launch {
                 val customUrls = getCustomSourcesList()
                 if (customUrls.isNotEmpty()) {
@@ -146,28 +142,14 @@ class SmartScoutEngine(private val context: Context) {
                 )
 
                 coroutineScope {
-                    // 0. Высший приоритет: личные ссылки пользователя
                     val customJob = async {
-                        customUrls.map { u ->
-                            async { streamSubscriptionFile(u, "СВОЙ") }
-                        }.awaitAll()
+                        customUrls.map { u -> async { streamSubscriptionFile(u, "СВОЙ") } }.awaitAll()
                     }
-
-                    // 1. Глобальные мировые потоки и репосты
                     val worldJob = async {
-                        globalWorldStreams.map { seedUrl ->
-                            async { streamSubscriptionFile(seedUrl) }
-                        }.awaitAll()
+                        globalWorldStreams.map { seedUrl -> async { streamSubscriptionFile(seedUrl) } }.awaitAll()
                     }
-
-                    // 2. Поиск по веб-страницам GitHub (свежие базы и БС-мосты)
                     val ghSearchJob = async {
-                        val searchTopics = listOf(
-                            "vless+reality+sub",
-                            "hysteria2+subscription",
-                            "v2ray+bypass+russia",
-                            "vless+workers+sub"
-                        )
+                        val searchTopics = listOf("vless+reality+sub", "hysteria2+subscription", "v2ray+bypass+russia", "vless+workers+sub")
                         searchTopics.map { query ->
                             async {
                                 val html = NetworkResolver.fetchText("$ghWeb/search?q=$query&type=repositories&s=updated&o=desc")
@@ -177,8 +159,6 @@ class SmartScoutEngine(private val context: Context) {
                             }
                         }.awaitAll()
                     }
-
-                    // 3. Публичные Gist API (свежие приватные/публичные вбросы ключей по миру)
                     val gistApiJob = async {
                         try {
                             val gistsJson = NetworkResolver.fetchText("$ghApi/gists/public?per_page=30")
@@ -198,7 +178,6 @@ class SmartScoutEngine(private val context: Context) {
                                 }
                             }
                         } catch (_: Exception) {}
-
                         val gistHtml = NetworkResolver.fetchText("$gistWeb/search?q=vless+reality&s=updated")
                         if (gistHtml != null) {
                             extractSubscriptionFileUrls(gistHtml).take(8).map { gistUrl ->
@@ -206,22 +185,19 @@ class SmartScoutEngine(private val context: Context) {
                             }.awaitAll()
                         }
                     }
-
-                    // 4. Резервный хостинг GitLab API
                     val gitlabJob = async {
                         try {
                             val glJson = NetworkResolver.fetchText("$gitlabApi?search=v2ray&order_by=last_activity_at&per_page=6")
                             if (glJson != null) {
                                 val regexWeb = Regex(""""web_url":"(https://[^"]+)"""")
                                 regexWeb.findAll(glJson).take(5).forEach { m ->
-                                    val projectUrl = m.groupValues
+                                    val projectUrl = m.groupValues[1]
                                     streamSubscriptionFile("$projectUrl/-/raw/main/sub.txt", "GitLab")
                                     streamSubscriptionFile("$projectUrl/-/raw/main/README.md", "GitLab")
                                 }
                             }
                         } catch (_: Exception) {}
                     }
-
                     awaitAll(customJob, worldJob, ghSearchJob, gistApiJob, gitlabJob)
                 }
 
@@ -245,7 +221,6 @@ class SmartScoutEngine(private val context: Context) {
                         }
                     }.awaitAll()
                 }
-
                 testQueue.close()
             }
 
@@ -261,7 +236,7 @@ class SmartScoutEngine(private val context: Context) {
             _isScanning.value = false
         }
     }
-        private fun extractSubscriptionFileUrls(text: String): List<String> {
+    private fun extractSubscriptionFileUrls(text: String): List<String> {
         val urlRegex = Regex("""https?://[^\s"'<>()\[\]]+""")
         return urlRegex.findAll(text)
             .map { it.value.trimEnd('.', ',', ';') }
@@ -301,373 +276,7 @@ class SmartScoutEngine(private val context: Context) {
         val regex = Regex("""href="/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)"""")
         val blacklist = setOf("features", "topics", "trending", "collections", "events", "sponsors", "login", "signup", "search", "settings", "about", "pricing", "orgs", "apps")
         return regex.findAll(html)
-            .map { it.groupValues }
-            .filter { path ->
-                val owner = path.substringBefore("/").lowercase()
-                !blacklist.contains(owner) && !path.contains(".")
-            }
-            .distinct()
-            .toList()
-    }
-
-    private fun updateBucketsLive(nodes: List<VpnNode>, isFinal: Boolean) {
-        val resultBuckets = mutableListOf<CountryBucket>()
-
-        val bsNodes = nodes.filter { it.isBypassBs }
-            .sortedByDescending { it.priorityScore }
-            .take(25)
-
-        if (bsNodes.isNotEmpty()) {
-            resultBuckets.add(
-                CountryBucket(
-                    countryCode = "BS_MODE",
-                    countryName = "Режим БС (Белые списки / CDN)",
-                    flag = "🛡️",
-                    nodes = bsNodes,
-                    health = RegionHealth.WHITE_LIST_BS,
-                    minPing = bsNodes.minOf { it.pingMs },
-                    maxSpeedMbps = bsNodes.maxOf { it.estimatedMbps },
-                    avgLoadPercent = bsNodes.map { it.loadPercent }.average().toInt()
-                )
-            )
-        }
-
-        val eliteNodes = nodes.filter { !it.isFallbackOnly }
-        val countryBuckets = eliteNodes.groupBy { it.countryCode }.mapNotNull { (code, list) ->
-            val meta = GeoWhitelist.ALLOWED[code] ?: return@mapNotNull null
-            val sorted = list.sortedByDescending { it.priorityScore }
-            val minPing = sorted.minOf { it.pingMs }
-            val maxSpeed = sorted.maxOf { it.estimatedMbps }
-            val avgLoad = sorted.map { it.loadPercent }.average().toInt()
-
-            val health = when {
-                sorted.size >= 3 && minPing < 110L && avgLoad <= 45 -> RegionHealth.EXCELLENT
-                sorted.size >= 1 && minPing < 165L -> RegionHealth.MODERATE
-                else -> RegionHealth.DEGRADED
-            }
-
-            CountryBucket(
-                countryCode = code,
-                countryName = meta.name,
-                flag = meta.flag,
-                nodes = sorted,
-                health = health,
-                minPing = minPing,
-                maxSpeedMbps = maxSpeed,
-                avgLoadPercent = avgLoad
-            )
-        }.sortedWith(compareBy({ it.health.ordinal }, { it.minPing }))
-
-        resultBuckets.addAll(countryBuckets)
-
-        val fallbackNodes = nodes.filter { it.isFallbackOnly }
-        if (countryBuckets.isEmpty() || (isFinal && eliteNodes.size < 3)) {
-            val emergencyPool = (eliteNodes + fallbackNodes)
-                .distinctBy { it.host + it.port }
-                .sortedBy { it.pingMs }
-                .take(20)
-
-            if (emergencyPool.isNotEmpty()) {
-                resultBuckets.add(
-                    CountryBucket(
-                        countryCode = "SOS",
-                        countryName = "Резерв связи (Последняя инстанция)",
-                        flag = "🆘",
-                        nodes = emergencyPool,
-                        health = RegionHealth.FALLBACK,
-                        minPing = emergencyPool.minOf { it.pingMs },
-                        maxSpeedMbps = emergencyPool.maxOf { it.estimatedMbps },
-                        avgLoadPercent = emergencyPool.map { it.loadPercent }.average().toInt()
-                    )
-                )
-            }
-        }
-
-            private fun extractSubscriptionFileUrls(text: String): List<String> {
-        val urlRegex = Regex("""https?://[^\s"'<>()\[\]]+""")
-        return urlRegex.findAll(text)
-            .map { it.value.trimEnd('.', ',', ';') }
-            .filter { url ->
-                val lower = url.lowercase()
-                val isUsefulHost = lower.contains("githubusercontent") ||
-                        lower.contains("jsdelivr") ||
-                        lower.contains("gitlab") ||
-                        lower.contains("gist") ||
-                        lower.contains("workers.dev") ||
-                        lower.contains("pages.dev") ||
-                        lower.contains("codeberg") ||
-                        lower.contains("rentry") ||
-                        lower.contains("pastebin")
-                val isSubFile = lower.endsWith(".txt") ||
-                        lower.contains("sub") ||
-                        lower.contains("reality") ||
-                        lower.contains("hysteria") ||
-                        lower.contains("vless") ||
-                        lower.contains("bypass") ||
-                        lower.contains("white") ||
-                        lower.contains("base64") ||
-                        lower.contains("merge") ||
-                        lower.contains("raw")
-                val notImageOrDoc = !lower.endsWith(".png") &&
-                        !lower.endsWith(".jpg") &&
-                        !lower.endsWith(".svg") &&
-                        !lower.endsWith(".md") &&
-                        !lower.endsWith(".apk")
-                isUsefulHost && isSubFile && notImageOrDoc
-            }
-            .distinct()
-            .toList()
-    }
-
-    private fun extractRepoNamesFromHtml(html: String): List<String> {
-        val regex = Regex("""href="/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)"""")
-        val blacklist = setOf("features", "topics", "trending", "collections", "events", "sponsors", "login", "signup", "search", "settings", "about", "pricing", "orgs", "apps")
-        return regex.findAll(html)
-            .map { it.groupValues }
-            .filter { path ->
-                val owner = path.substringBefore("/").lowercase()
-                !blacklist.contains(owner) && !path.contains(".")
-            }
-            .distinct()
-            .toList()
-    }
-
-    private fun updateBucketsLive(nodes: List<VpnNode>, isFinal: Boolean) {
-        val resultBuckets = mutableListOf<CountryBucket>()
-
-        val bsNodes = nodes.filter { it.isBypassBs }
-            .sortedByDescending { it.priorityScore }
-            .take(25)
-
-        if (bsNodes.isNotEmpty()) {
-            resultBuckets.add(
-                CountryBucket(
-                    countryCode = "BS_MODE",
-                    countryName = "Режим БС (Белые списки / CDN)",
-                    flag = "🛡️",
-                    nodes = bsNodes,
-                    health = RegionHealth.WHITE_LIST_BS,
-                    minPing = bsNodes.minOf { it.pingMs },
-                    maxSpeedMbps = bsNodes.maxOf { it.estimatedMbps },
-                    avgLoadPercent = bsNodes.map { it.loadPercent }.average().toInt()
-                )
-            )
-        }
-
-        val eliteNodes = nodes.filter { !it.isFallbackOnly }
-        val countryBuckets = eliteNodes.groupBy { it.countryCode }.mapNotNull { (code, list) ->
-            val meta = GeoWhitelist.ALLOWED[code] ?: return@mapNotNull null
-            val sorted = list.sortedByDescending { it.priorityScore }
-            val minPing = sorted.minOf { it.pingMs }
-            val maxSpeed = sorted.maxOf { it.estimatedMbps }
-            val avgLoad = sorted.map { it.loadPercent }.average().toInt()
-
-            val health = when {
-                sorted.size >= 3 && minPing < 110L && avgLoad <= 45 -> RegionHealth.EXCELLENT
-                sorted.size >= 1 && minPing < 165L -> RegionHealth.MODERATE
-                else -> RegionHealth.DEGRADED
-            }
-
-            CountryBucket(
-                countryCode = code,
-                countryName = meta.name,
-                flag = meta.flag,
-                nodes = sorted,
-                health = health,
-                minPing = minPing,
-                maxSpeedMbps = maxSpeed,
-                avgLoadPercent = avgLoad
-            )
-        }.sortedWith(compareBy({ it.health.ordinal }, { it.minPing }))
-
-        resultBuckets.addAll(countryBuckets)
-
-        val fallbackNodes = nodes.filter { it.isFallbackOnly }
-        if (countryBuckets.isEmpty() || (isFinal && eliteNodes.size < 3)) {
-            val emergencyPool = (eliteNodes + fallbackNodes)
-                .distinctBy { it.host + it.port }
-                .sortedBy { it.pingMs }
-                .take(20)
-
-            if (emergencyPool.isNotEmpty()) {
-                resultBuckets.add(
-                    CountryBucket(
-                        countryCode = "SOS",
-                        countryName = "Резерв связи (Последняя инстанция)",
-                        flag = "🆘",
-                        nodes = emergencyPool,
-                        health = RegionHealth.FALLBACK,
-                        minPing = emergencyPool.minOf { it.pingMs },
-                        maxSpeedMbps = emergencyPool.maxOf { it.estimatedMbps },
-                        avgLoadPercent = emergencyPool.map { it.loadPercent }.average().toInt()
-                    )
-                )
-            }
-        }
-
-            private fun extractSubscriptionFileUrls(text: String): List<String> {
-        val urlRegex = Regex("""https?://[^\s"'<>()\[\]]+""")
-        return urlRegex.findAll(text)
-            .map { it.value.trimEnd('.', ',', ';') }
-            .filter { url ->
-                val lower = url.lowercase()
-                val isUsefulHost = lower.contains("githubusercontent") ||
-                        lower.contains("jsdelivr") ||
-                        lower.contains("gitlab") ||
-                        lower.contains("gist") ||
-                        lower.contains("workers.dev") ||
-                        lower.contains("pages.dev") ||
-                        lower.contains("codeberg") ||
-                        lower.contains("rentry") ||
-                        lower.contains("pastebin")
-                val isSubFile = lower.endsWith(".txt") ||
-                        lower.contains("sub") ||
-                        lower.contains("reality") ||
-                        lower.contains("hysteria") ||
-                        lower.contains("vless") ||
-                        lower.contains("bypass") ||
-                        lower.contains("white") ||
-                        lower.contains("base64") ||
-                        lower.contains("merge") ||
-                        lower.contains("raw")
-                val notImageOrDoc = !lower.endsWith(".png") &&
-                        !lower.endsWith(".jpg") &&
-                        !lower.endsWith(".svg") &&
-                        !lower.endsWith(".md") &&
-                        !lower.endsWith(".apk")
-                isUsefulHost && isSubFile && notImageOrDoc
-            }
-            .distinct()
-            .toList()
-    }
-
-    private fun extractRepoNamesFromHtml(html: String): List<String> {
-        val regex = Regex("""href="/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)"""")
-        val blacklist = setOf("features", "topics", "trending", "collections", "events", "sponsors", "login", "signup", "search", "settings", "about", "pricing", "orgs", "apps")
-        return regex.findAll(html)
-            .map { it.groupValues }
-            .filter { path ->
-                val owner = path.substringBefore("/").lowercase()
-                !blacklist.contains(owner) && !path.contains(".")
-            }
-            .distinct()
-            .toList()
-    }
-
-    private fun updateBucketsLive(nodes: List<VpnNode>, isFinal: Boolean) {
-        val resultBuckets = mutableListOf<CountryBucket>()
-
-        val bsNodes = nodes.filter { it.isBypassBs }
-            .sortedByDescending { it.priorityScore }
-            .take(25)
-
-        if (bsNodes.isNotEmpty()) {
-            resultBuckets.add(
-                CountryBucket(
-                    countryCode = "BS_MODE",
-                    countryName = "Режим БС (Белые списки / CDN)",
-                    flag = "🛡️",
-                    nodes = bsNodes,
-                    health = RegionHealth.WHITE_LIST_BS,
-                    minPing = bsNodes.minOf { it.pingMs },
-                    maxSpeedMbps = bsNodes.maxOf { it.estimatedMbps },
-                    avgLoadPercent = bsNodes.map { it.loadPercent }.average().toInt()
-                )
-            )
-        }
-
-        val eliteNodes = nodes.filter { !it.isFallbackOnly }
-        val countryBuckets = eliteNodes.groupBy { it.countryCode }.mapNotNull { (code, list) ->
-            val meta = GeoWhitelist.ALLOWED[code] ?: return@mapNotNull null
-            val sorted = list.sortedByDescending { it.priorityScore }
-            val minPing = sorted.minOf { it.pingMs }
-            val maxSpeed = sorted.maxOf { it.estimatedMbps }
-            val avgLoad = sorted.map { it.loadPercent }.average().toInt()
-
-            val health = when {
-                sorted.size >= 3 && minPing < 110L && avgLoad <= 45 -> RegionHealth.EXCELLENT
-                sorted.size >= 1 && minPing < 165L -> RegionHealth.MODERATE
-                else -> RegionHealth.DEGRADED
-            }
-
-            CountryBucket(
-                countryCode = code,
-                countryName = meta.name,
-                flag = meta.flag,
-                nodes = sorted,
-                health = health,
-                minPing = minPing,
-                maxSpeedMbps = maxSpeed,
-                avgLoadPercent = avgLoad
-            )
-        }.sortedWith(compareBy({ it.health.ordinal }, { it.minPing }))
-
-        resultBuckets.addAll(countryBuckets)
-
-        val fallbackNodes = nodes.filter { it.isFallbackOnly }
-        if (countryBuckets.isEmpty() || (isFinal && eliteNodes.size < 3)) {
-            val emergencyPool = (eliteNodes + fallbackNodes)
-                .distinctBy { it.host + it.port }
-                .sortedBy { it.pingMs }
-                .take(20)
-
-            if (emergencyPool.isNotEmpty()) {
-                resultBuckets.add(
-                    CountryBucket(
-                        countryCode = "SOS",
-                        countryName = "Резерв связи (Последняя инстанция)",
-                        flag = "🆘",
-                        nodes = emergencyPool,
-                        health = RegionHealth.FALLBACK,
-                        minPing = emergencyPool.minOf { it.pingMs },
-                        maxSpeedMbps = emergencyPool.maxOf { it.estimatedMbps },
-                        avgLoadPercent = emergencyPool.map { it.loadPercent }.average().toInt()
-                    )
-                )
-            }
-        }
-
-            private fun extractSubscriptionFileUrls(text: String): List<String> {
-        val urlRegex = Regex("""https?://[^\s"'<>()\[\]]+""")
-        return urlRegex.findAll(text)
-            .map { it.value.trimEnd('.', ',', ';') }
-            .filter { url ->
-                val lower = url.lowercase()
-                val isUsefulHost = lower.contains("githubusercontent") ||
-                        lower.contains("jsdelivr") ||
-                        lower.contains("gitlab") ||
-                        lower.contains("gist") ||
-                        lower.contains("workers.dev") ||
-                        lower.contains("pages.dev") ||
-                        lower.contains("codeberg") ||
-                        lower.contains("rentry") ||
-                        lower.contains("pastebin")
-                val isSubFile = lower.endsWith(".txt") ||
-                        lower.contains("sub") ||
-                        lower.contains("reality") ||
-                        lower.contains("hysteria") ||
-                        lower.contains("vless") ||
-                        lower.contains("bypass") ||
-                        lower.contains("white") ||
-                        lower.contains("base64") ||
-                        lower.contains("merge") ||
-                        lower.contains("raw")
-                val notImageOrDoc = !lower.endsWith(".png") &&
-                        !lower.endsWith(".jpg") &&
-                        !lower.endsWith(".svg") &&
-                        !lower.endsWith(".md") &&
-                        !lower.endsWith(".apk")
-                isUsefulHost && isSubFile && notImageOrDoc
-            }
-            .distinct()
-            .toList()
-    }
-
-    private fun extractRepoNamesFromHtml(html: String): List<String> {
-        val regex = Regex("""href="/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)"""")
-        val blacklist = setOf("features", "topics", "trending", "collections", "events", "sponsors", "login", "signup", "search", "settings", "about", "pricing", "orgs", "apps")
-        return regex.findAll(html)
-            .map { it.groupValues }
+            .map { it.groupValues[1] }
             .filter { path ->
                 val owner = path.substringBefore("/").lowercase()
                 !blacklist.contains(owner) && !path.contains(".")
