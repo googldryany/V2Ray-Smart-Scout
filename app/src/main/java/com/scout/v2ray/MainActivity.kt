@@ -93,20 +93,69 @@ fun ScoutMainScreen(
 
     var targetSpeed by remember { mutableFloatStateOf(95f) }
     var showLogs by remember { mutableStateOf(true) }
+    var showCustomDialog by remember { mutableStateOf(false) }
+    var customInputText by remember { mutableStateOf(engine.getCustomSourcesText()) }
 
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+
+    if (showCustomDialog) {
+        AlertDialog(
+            onDismissRequest = { showCustomDialog = false },
+            title = { Text("Мои источники и подписки", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column {
+                    Text(
+                        "Вставьте ссылки на свои подписки, ботов или зеркала (по одной на строку). Они будут проверяться первыми:",
+                        fontSize = 12.sp,
+                        color = Color.LightGray
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = customInputText,
+                        onValueChange = { customInputText = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        placeholder = { Text("https://...\nhttps://...", fontSize = 12.sp) }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    engine.saveCustomSourcesText(customInputText)
+                    customInputText = engine.getCustomSourcesText()
+                    showCustomDialog = false
+                    Toast.makeText(context, "Источники сохранены", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("Сохранить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDialog = false }) {
+                    Text("Отмена")
+                }
+            }
+        )
+    }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text("V2Ray Smart Scout Pro", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                        Text(statusText, fontSize = 12.sp, color = Color(0xFF90CAF9))
+                        Text("V2Ray Smart Scout Pro", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                        Text(statusText, fontSize = 11.sp, color = Color(0xFF90CAF9))
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showCustomDialog = true }) {
+                        Icon(
+                            Icons.Default.AddLink,
+                            contentDescription = "Мои источники",
+                            tint = Color(0xFF64B5F6)
+                        )
+                    }
                     IconButton(onClick = { showLogs = !showLogs }) {
                         Icon(
                             Icons.Default.Terminal,
@@ -158,7 +207,7 @@ fun ScoutMainScreen(
                     Button(
                         onClick = {
                             NetworkResolver.clearLogs()
-                            NetworkResolver.log("Запуск Pro-разведки (порог ${targetSpeed.toInt()} Мбит/с, потоки до 500 МБ)...")
+                            NetworkResolver.log("Запуск мировой Pro-разведки (порог ${targetSpeed.toInt()} Мбит/с)...")
                             onStartBackgroundScan(targetSpeed)
                         },
                         enabled = !isScanning,
@@ -263,11 +312,11 @@ fun CountryAccordionCard(
     }
 
     val indicatorColor = when (bucket.health) {
-        RegionHealth.WHITE_LIST_BS -> Color(0xFFAB47BC) // Фиолетовый: Режим БС / Белые списки
-        RegionHealth.EXCELLENT -> Color(0xFF4CAF50)     // Зеленый: Свободен, ИИ-Ready
-        RegionHealth.MODERATE -> Color(0xFFFFB300)      // Желтый: Средняя нагрузка
-        RegionHealth.DEGRADED -> Color(0xFFE53935)      // Красный: Перегруз
-        RegionHealth.FALLBACK -> Color(0xFF29B6F6)      // Голубой: Резерв связи
+        RegionHealth.WHITE_LIST_BS -> Color(0xFFAB47BC)
+        RegionHealth.EXCELLENT -> Color(0xFF4CAF50)
+        RegionHealth.MODERATE -> Color(0xFFFFB300)
+        RegionHealth.DEGRADED -> Color(0xFFE53935)
+        RegionHealth.FALLBACK -> Color(0xFF29B6F6)
     }
 
     Card(
