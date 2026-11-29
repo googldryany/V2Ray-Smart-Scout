@@ -21,13 +21,11 @@ import kotlin.math.abs
 object SpeedAndTunnelTester {
     private val geoCache = ConcurrentHashMap<String, GeoDetails>()
 
-    // Белые SNI и CDN-признаки для обхода фильтрации на базовых станциях (Режим БС)
     private val whiteListSniKeywords = listOf(
         "yandex", "vk.com", "mail.ru", "dzen.ru", "sber", "gosuslugi",
         "ok.ru", "avito", "ozon", "wildberries", "mts", "megafon", "beeline", "tele2", "rt.ru"
     )
 
-    // Чистые дата-центры, которые не банятся ИИ-сервисами и нативными приложениями
     private val cleanAiHostingKeywords = listOf(
         "hetzner", "ovh", "digitalocean", "leaseweb", "aeza", "vultr",
         "linode", "akamai", "scaleway", "contabo", "ionos", "oracle", "amazon", "google", "selectel", "timeweb"
@@ -76,7 +74,6 @@ object SpeedAndTunnelTester {
         return hasWhiteSni || isCdnTunnel
     }
 
-    // Автоматически докручивает маскировку под браузер Chrome, если автор конфига забыл указать fp
     private fun enhanceUri(uri: String, security: String): String {
         if (security != "reality" && security != "tls") return uri
         if (uri.contains("fp=")) return uri
@@ -86,7 +83,7 @@ object SpeedAndTunnelTester {
         val separator = if (base.contains("?")) "&" else "?"
         return "${base}${separator}fp=chrome$tag"
     }
-    suspend fun testNodePerformance(
+        suspend fun testNodePerformance(
         candidate: RawNodeCandidate,
         targetMinSpeedMbps: Float
     ): VpnNode? = withContext(Dispatchers.IO) {
@@ -101,21 +98,16 @@ object SpeedAndTunnelTester {
             val sslContext = SSLContext.getInstance("TLSv1.3")
             sslContext.init(null, trustAll, SecureRandom())
 
-            // 1. Контрольный удар №1 (отсев мертвых за 1.3 сек)
             val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1300) ?: return@withContext null
             if (ping1 > 300L) return@withContext null
 
-            // 2. Два дополнительных контрольных замера для вычисления реальной нагрузки и стабильности (Jitter)
             val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1500) ?: (ping1 + 80L)
             val ping3 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1500) ?: (ping1 + 80L)
 
             val avgPing = (ping1 + ping2 + ping3) / 3L
             val jitter = (abs(ping1 - ping2) + abs(ping2 - ping3)) / 2L
-
-            // Вычисляем реальную загрузку сервера: высокий разброс пинга = канал забит
             val loadPercent = ((jitter * 2.2f) + (avgPing * 0.15f)).toInt().coerceIn(5, 99)
 
-            // 3. Определяем страну и чистоту дата-центра для нативных ИИ-приложений
             val geo = resolveGeoDetails(ip) ?: return@withContext null
             val countryMeta = GeoWhitelist.ALLOWED[geo.countryCode] ?: return@withContext null
 
