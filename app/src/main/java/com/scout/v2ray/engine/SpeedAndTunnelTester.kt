@@ -33,37 +33,56 @@ object SpeedAndTunnelTester {
 
     fun parseAndFilterProtocol(rawLine: String): RawNodeCandidate? {
         val line = rawLine.trim()
-        return when {
-            line.startsWith("vless://") -> {
-                val uri = Uri.parse(line)
-                val security = uri.getQueryParameter("security") ?: ""
-                if (security != "reality" && security != "tls") return null
-                val host = uri.host ?: return null
-                val port = if (uri.port > 0) uri.port else 443
-                val sni = uri.getQueryParameter("sni") ?: host
-                val type = uri.getQueryParameter("type") ?: "tcp"
-                val protoLabel = if (security == "reality") "VLESS-REALITY" else "VLESS-${type.uppercase()}-TLS"
-                val isBs = isBypassBsCandidate(sni, type, security)
-                RawNodeCandidate(enhanceUri(line, security), protoLabel, host, port, sni, isBs)
+        return try {
+            when {
+                line.startsWith("vless://") -> {
+                    val uri = Uri.parse(line)
+                    val userUuid = uri.userInfo ?: return null
+                    if (userUuid.length < 30) return null // Отсев битых UUID
+
+                    val security = uri.getQueryParameter("security") ?: ""
+                    if (security != "reality" && security != "tls") return null
+
+                    // Строгая проверка ключей Reality (иначе v2rayNG выдаст ошибку подключения)
+                    if (security == "reality") {
+                        val pbk = uri.getQueryParameter("pbk") ?: ""
+                        if (pbk.length < 35) return null
+                    }
+
+                    val host = uri.host ?: return null
+                    if (host == "127.0.0.1" || host == "0.0.0.0" || host.length < 4) return null
+                    val port = if (uri.port > 0) uri.port else 443
+                    val sni = uri.getQueryParameter("sni") ?: host
+                    val type = uri.getQueryParameter("type") ?: "tcp"
+                    val protoLabel = if (security == "reality") "VLESS-REALITY" else "VLESS-${type.uppercase()}-TLS"
+                    val isBs = isBypassBsCandidate(sni, type, security)
+                    RawNodeCandidate(enhanceUri(line, security), protoLabel, host, port, sni, isBs)
+                }
+                line.startsWith("hysteria2://") || line.startsWith("hy2://") -> {
+                    val uri = Uri.parse(line)
+                    val auth = uri.userInfo ?: return null
+                    if (auth.length < 4) return null
+                    val host = uri.host ?: return null
+                    val port = if (uri.port > 0) uri.port else 443
+                    val sni = uri.getQueryParameter("sni") ?: host
+                    val isBs = isBypassBsCandidate(sni, "quic", "tls")
+                    RawNodeCandidate(line, "HYSTERIA2-QUIC", host, port, sni, isBs)
+                }
+                line.startsWith("trojan://") -> {
+                    val uri = Uri.parse(line)
+                    val pass = uri.userInfo ?: return null
+                    if (pass.length < 4) return null
+                    val host = uri.host ?: return null
+                    val port = if (uri.port > 0) uri.port else 443
+                    val sni = uri.getQueryParameter("sni") ?: host
+                    val type = uri.getQueryParameter("type") ?: "tcp"
+                    val isBs = isBypassBsCandidate(sni, type, "tls")
+                    RawNodeCandidate(enhanceUri(line, "tls"), "TROJAN-TLS", host, port, sni, isBs)
+                }
+                else -> null
             }
-            line.startsWith("hysteria2://") || line.startsWith("hy2://") -> {
-                val uri = Uri.parse(line)
-                val host = uri.host ?: return null
-                val port = if (uri.port > 0) uri.port else 443
-                val sni = uri.getQueryParameter("sni") ?: host
-                val isBs = isBypassBsCandidate(sni, "quic", "tls")
-                RawNodeCandidate(line, "HYSTERIA2-QUIC", host, port, sni, isBs)
-            }
-            line.startsWith("trojan://") -> {
-                val uri = Uri.parse(line)
-                val host = uri.host ?: return null
-                val port = if (uri.port > 0) uri.port else 443
-                val sni = uri.getQueryParameter("sni") ?: host
-                val type = uri.getQueryParameter("type") ?: "tcp"
-                val isBs = isBypassBsCandidate(sni, type, "tls")
-                RawNodeCandidate(enhanceUri(line, "tls"), "TROJAN-TLS", host, port, sni, isBs)
-            }
-            else -> null
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -83,7 +102,7 @@ object SpeedAndTunnelTester {
         val separator = if (base.contains("?")) "&" else "?"
         return "${base}${separator}fp=chrome$tag"
     }
-        suspend fun testNodePerformance(
+    suspend fun testNodePerformance(
         candidate: RawNodeCandidate,
         targetMinSpeedMbps: Float
     ): VpnNode? = withContext(Dispatchers.IO) {
@@ -98,15 +117,18 @@ object SpeedAndTunnelTester {
             val sslContext = SSLContext.getInstance("TLSv1.3")
             sslContext.init(null, trustAll, SecureRandom())
 
-            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1300) ?: return@withContext null
-            if (ping1 > 300L) return@withContext null
+            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1200) ?: return@withContext null
+            if (ping1 > 280L) return@withContext null
 
-            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1500) ?: (ping1 + 80L)
-            val ping3 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1500) ?: (ping1 + 80L)
+            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1400) ?: return@withContext null
+            val ping3 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1400) ?: return@withContext null
 
             val avgPing = (ping1 + ping2 + ping3) / 3L
             val jitter = (abs(ping1 - ping2) + abs(ping2 - ping3)) / 2L
             val loadPercent = ((jitter * 2.2f) + (avgPing * 0.15f)).toInt().coerceIn(5, 99)
+
+            // Если сервер потерял хотя бы 1 из 3 контрольных пакетов или сильно прыгает — отбрасываем
+            if (loadPercent > 80) return@withContext null
 
             val geo = resolveGeoDetails(ip) ?: return@withContext null
             val countryMeta = GeoWhitelist.ALLOWED[geo.countryCode] ?: return@withContext null
@@ -122,12 +144,12 @@ object SpeedAndTunnelTester {
             val latencyPenalty = (avgPing * 0.42f) + (jitter * 0.65f)
             val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(8f)
 
-            val isFastEnough = estimatedMbps >= targetMinSpeedMbps && avgPing <= 155L && loadPercent <= 65
-            val isFallbackCandidate = avgPing <= 280L
+            val isFastEnough = estimatedMbps >= targetMinSpeedMbps && avgPing <= 150L && loadPercent <= 60
+            val isFallbackCandidate = avgPing <= 260L
 
             if (!isFastEnough && !isFallbackCandidate && !candidate.isBypassBs) return@withContext null
 
-            NetworkResolver.log("ЖИВОЙ [${countryMeta.code}] ${candidate.protocol} | ${avgPing}мс | Нагр.${loadPercent}% | ~${estimatedMbps.toInt()}Мбит")
+            NetworkResolver.log("ЧИСТЫЙ [${countryMeta.code}] ${candidate.protocol} | ${avgPing}мс | Нагр.${loadPercent}% | ~${estimatedMbps.toInt()}Мбит")
 
             return@withContext VpnNode(
                 id = UUID.randomUUID().toString(),
