@@ -23,9 +23,7 @@ object NetworkResolver {
     val logs: StateFlow<List<String>> = _logs
 
     private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-
-    // Лимит на один поток: 500 МБ (построчно, без загрузки всего файла в ОЗУ)
-    private const val MAX_STREAM_BYTES = 500L * 1024L * 1024L
+    private const val MAX_STREAM_BYTES = 100L * 1024L * 1024L
 
     fun log(msg: String) {
         val entry = "[${timeFormat.format(Date())}] $msg"
@@ -52,22 +50,21 @@ object NetworkResolver {
         return OkHttpClient.Builder()
             .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
             .dns(ipv4Dns)
-            .connectTimeout(6, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(2500, TimeUnit.MILLISECONDS)
+            .readTimeout(6000, TimeUnit.MILLISECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
     }
-        fun fetchText(url: String, silent: Boolean = false): String? {
+
+    fun fetchText(url: String, silent: Boolean = false): String? {
         val client = buildFreshBrowserClient()
         for (targetUrl in buildMirrorList(url)) {
-            val shortName = targetUrl.substringAfter("://").take(45)
+            val shortName = targetUrl.substringAfter("://").take(42)
             try {
                 val req = Request.Builder()
                     .url(targetUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
-                    .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.7")
-                    .header("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
                     .header("Cache-Control", "no-cache")
                     .build()
 
@@ -78,27 +75,22 @@ object NetworkResolver {
                             if (!silent) log("OK (${resp.code}) [$shortName...] -> ${body.length} байт")
                             return body
                         }
-                    } else {
-                        if (!silent) log("HTTP ${resp.code} [$shortName...]")
                     }
                 }
-            } catch (e: Exception) {
-                if (!silent) log("СБОЙ [${e.javaClass.simpleName}] -> $shortName...")
+            } catch (_: Exception) {
             }
         }
         return null
     }
 
-    // Потоковое чтение тяжелых списков до 500 МБ построчно (защита от OutOfMemoryError)
     fun streamLinesWithMirrors(url: String, onLine: (String) -> Unit): Boolean {
         val client = buildFreshBrowserClient()
         for (targetUrl in buildMirrorList(url)) {
-            val shortName = targetUrl.substringAfter("://").take(45)
+            val shortName = targetUrl.substringAfter("://").take(42)
             try {
                 val req = Request.Builder()
                     .url(targetUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
-                    .header("Accept", "text/plain,*/*")
+                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
                     .header("Cache-Control", "no-cache")
                     .build()
 
@@ -111,10 +103,7 @@ object NetworkResolver {
                         while (reader.readLine().also { line = it } != null) {
                             val current = line ?: continue
                             bytesRead += current.length
-                            if (bytesRead > MAX_STREAM_BYTES) {
-                                log("Достигнут лимит 500 МБ на [$shortName...], поток закрыт")
-                                break
-                            }
+                            if (bytesRead > MAX_STREAM_BYTES) break
                             if (current.isNotBlank()) {
                                 if (!current.contains("://") && current.length in 60..2000 && !current.contains("<")) {
                                     try {
@@ -128,7 +117,7 @@ object NetworkResolver {
                                 }
                             }
                         }
-                        log("Поток завершен [$shortName...] -> прочитано ${bytesRead / 1024} КБ")
+                        log("Поток [$shortName...] -> ${bytesRead / 1024} КБ")
                         return true
                     }
                 }
@@ -146,9 +135,7 @@ object NetworkResolver {
             if (parts.size == 4) {
                 val (user, repo, branch, file) = parts
                 val gcore = listOf("gcore", "jsdelivr", "net").joinToString(".")
-                val cdn = listOf("cdn", "jsdelivr", "net").joinToString(".")
                 list.add("https://$gcore/gh/$user/$repo@$branch/$file")
-                list.add("https://$cdn/gh/$user/$repo@$branch/$file")
             }
         }
         return list
