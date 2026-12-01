@@ -57,11 +57,18 @@ object GeoWhitelist {
         "EE" to CountryMeta("EE", "Эстония", "🇪🇪"),
         "LV" to CountryMeta("LV", "Латвия", "🇱🇻"),
         "PL" to CountryMeta("PL", "Польша", "🇵🇱"),
+        "FR" to CountryMeta("FR", "Франция", "🇫🇷"),
+        "CZ" to CountryMeta("CZ", "Чехия", "🇨🇿"),
+        "RO" to CountryMeta("RO", "Румыния", "🇷🇴"),
+        "CH" to CountryMeta("CH", "Швейцария", "🇨🇭"),
+        "AT" to CountryMeta("AT", "Австрия", "🇦🇹"),
+        "GB" to CountryMeta("GB", "Великобритания", "🇬🇧"),
+        "US" to CountryMeta("US", "США", "🇺🇸"),
+        "CA" to CountryMeta("CA", "Канада", "🇨🇦"),
         "TR" to CountryMeta("TR", "Турция", "🇹🇷"),
         "KZ" to CountryMeta("KZ", "Казахстан", "🇰🇿"),
         "AE" to CountryMeta("AE", "ОАЭ", "🇦🇪"),
-        "CH" to CountryMeta("CH", "Швейцария", "🇨🇭"),
-        "AT" to CountryMeta("AT", "Австрия", "🇦🇹"),
-        "GB" to CountryMeta("GB", "Великобритания", "🇬🇧")
+        "SG" to CountryMeta("SG", "Сингапур", "🇸🇬"),
+        "JP" to CountryMeta("JP", "Япония", "🇯🇵")
     )
 }
