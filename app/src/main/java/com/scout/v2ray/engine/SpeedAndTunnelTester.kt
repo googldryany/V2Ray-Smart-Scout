@@ -116,16 +116,16 @@ object SpeedAndTunnelTester {
             val sslContext = SSLContext.getInstance("TLSv1.3")
             sslContext.init(null, trustAll, SecureRandom())
 
-            // 1. Быстрый первый удар (отсекает мертвые за 950 мс)
-            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 950) ?: return@withContext null
-            if (ping1 > 450L) return@withContext null
+            // 1. Быстрый первый замер (до 1.4 сек, чтобы дальние серверы США/Азии не отсекались)
+            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1400) ?: return@withContext null
+            if (ping1 > 650L) return@withContext null
 
-            // 2. Второй контрольный удар для расчета джиттера и нагрузки
-            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1100) ?: (ping1 + 60L)
+            // 2. Второй контрольный замер для оценки джиттера и нагрузки
+            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1500) ?: (ping1 + 50L)
 
             val avgPing = (ping1 + ping2) / 2L
             val jitter = abs(ping1 - ping2)
-            val loadPercent = ((jitter * 1.8f) + (avgPing * 0.12f)).toInt().coerceIn(5, 95)
+            val loadPercent = ((jitter * 1.5f) + (avgPing * 0.10f)).toInt().coerceIn(5, 95)
 
             val geo = resolveGeoDetails(ip) ?: return@withContext null
             val countryMeta = GeoWhitelist.resolveMeta(geo.countryCode) ?: return@withContext null
@@ -138,11 +138,10 @@ object SpeedAndTunnelTester {
                 candidate.protocol.contains("REALITY") -> 135f
                 else -> 115f
             }
-            val latencyPenalty = (avgPing * 0.35f) + (jitter * 0.5f)
-            val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(10f)
+            val latencyPenalty = (avgPing * 0.30f) + (jitter * 0.45f)
+            val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(12f)
 
-            // Эластичный порог: дальние страны (США/Азия) не выкидываются из-за пинга 150-220 мс
-            val isFastEnough = (estimatedMbps >= (targetMinSpeedMbps * 0.65f) && avgPing <= 240L) || avgPing <= 150L
+            val isFastEnough = (estimatedMbps >= (targetMinSpeedMbps * 0.55f) && avgPing <= 280L) || avgPing <= 180L
 
             NetworkResolver.log("ЖИВОЙ [${countryMeta.code}] ${candidate.protocol} | ${avgPing}мс | Нагр.${loadPercent}% | ~${estimatedMbps.toInt()}Мбит")
 
