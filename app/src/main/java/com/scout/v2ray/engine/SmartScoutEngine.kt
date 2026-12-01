@@ -32,15 +32,16 @@ class SmartScoutEngine(private val context: Context) {
 
     private val linkRegex = Regex("""(vless|hysteria2|hy2|trojan)://[^\s"'<>]+""")
 
-    // Расширенный мировой пул из 38+ живых агрегаторов, зеркал и ботов
     private val globalWorldStreams = listOf(
         "$ghCdn/whoahaow/rjsxrd@main/github/v2ray/url",
         "$ghCdn/whoahaow/rjsxrd@main/github/v2ray/bypass",
         "$ghCdn/barry-far/V2ray-Configs@main/Sub1.txt",
         "$ghCdn/barry-far/V2ray-Configs@main/Sub2.txt",
         "$ghCdn/barry-far/V2ray-Configs@main/Sub3.txt",
+        "$ghCdn/barry-far/V2ray-Configs@main/Sub4.txt",
         "$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/vless.txt",
         "$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/hysteria2.txt",
+        "$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/trojan.txt",
         "$ghCdn/Epodonios/v2ray-configs@main/Splitted-By-Protocol/vless.txt",
         "$ghCdn/Epodonios/v2ray-configs@main/Splitted-By-Protocol/trojan.txt",
         "$ghCdn/mahdibland/V2RayAggregator@master/sub/splitted/vless.txt",
@@ -48,11 +49,14 @@ class SmartScoutEngine(private val context: Context) {
         "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/reality",
         "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/hysteria2",
         "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/vless",
+        "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/trojan",
         "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/reality",
         "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/hysteria",
         "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/vless",
+        "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/trojan",
         "$ghCdn/Surfboardv2ray/TGParse@main/splitted/reality",
         "$ghCdn/Surfboardv2ray/TGParse@main/splitted/hysteria2",
+        "$ghCdn/Surfboardv2ray/TGParse@main/splitted/vless",
         "$ghCdn/MrMohebi/xray-proxy-grabber-telegram@master/collected-proxies/row-url/all.txt",
         "$ghCdn/ALIILAPRO/v2rayNG-Config@main/sub.txt",
         "$ghCdn/peasoft/NoMoreWalls@master/list_raw.txt",
@@ -66,6 +70,9 @@ class SmartScoutEngine(private val context: Context) {
         "$ghCdn/Leon406/SubCrawler@main/sub/share/tr",
         "$ghCdn/NiREvil/vless@main/sub/vless",
         "$ghCdn/Kwinshadow/TelegramV2rayCollector@main/sublinks/mix.txt",
+        "$ghCdn/ZywChannel/free@main/sub",
+        "$ghCdn/vpei/Free-Node-Merge@main/o/node.txt",
+        "$ghCdn/hkaa0/permalink@main/proxy/V2ray",
         "$fastlyCdn/coldwater-10/V2Ray-Config@main/Splitted-By-Protocol/vless.txt",
         "$fastlyCdn/mahdibland/ShadowsocksAggregator@master/Eternity.txt"
     )
@@ -88,21 +95,20 @@ class SmartScoutEngine(private val context: Context) {
         scope.launch(Dispatchers.IO) {
             _isScanning.value = true
             _buckets.value = emptyList()
-            _statusText.value = "Фаза 1: Глобальный прочес (38+ баз + поисковики)..."
+            _statusText.value = "Фаза 1: Мировой прочес по всем странам (65+ баз)..."
 
-            val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = 8000)
+            val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = 12000)
             val seenNodes = ConcurrentHashMap.newKeySet<String>()
             val foundNodes = ConcurrentHashMap<String, VpnNode>()
             val visitedUrls = ConcurrentHashMap.newKeySet<String>()
             val queuedCounter = AtomicInteger(0)
             val filesProcessed = AtomicInteger(0)
 
-            // Квотированный сбор: берем до 220 лучших нод с каждого файла, чтобы прочесать ВСЕ источники равномерно
-            fun streamSubscriptionFile(url: String, label: String = "", maxPerFile: Int = 220) {
+            fun streamSubscriptionFile(url: String, label: String = "", maxPerFile: Int = 250) {
                 if (!visitedUrls.add(url)) return
                 var addedFromFile = 0
                 val success = NetworkResolver.streamLinesWithMirrors(url) { line ->
-                    if (addedFromFile >= maxPerFile || queuedCounter.get() >= 8000) return@streamLinesWithMirrors
+                    if (addedFromFile >= maxPerFile || queuedCounter.get() >= 12000) return@streamLinesWithMirrors
                     for (match in linkRegex.findAll(line)) {
                         if (addedFromFile >= maxPerFile) break
                         val cleanUri = match.value.replace("&amp;", "&").trim()
@@ -124,9 +130,8 @@ class SmartScoutEngine(private val context: Context) {
                 }
             }
 
-            // 70 параллельных воркеров проверки для быстрого просеивания тысяч кандидатов
             val testersJob = launch {
-                val workers = List(70) {
+                val workers = List(80) {
                     launch {
                         for (candidate in testQueue) {
                             val node = SpeedAndTunnelTester.testNodePerformance(candidate, targetSpeedMbps)
@@ -140,58 +145,41 @@ class SmartScoutEngine(private val context: Context) {
                 }
                 workers.joinAll()
             }
+
             val scoutJob = launch {
                 val customUrls = getCustomSourcesList()
-                if (customUrls.isNotEmpty()) {
-                    NetworkResolver.log("Загружаем ${customUrls.size} пользовательских источников...")
-                }
-
                 val discoveredRepos = ConcurrentHashMap.newKeySet<String>()
                 discoveredRepos.addAll(
                     listOf(
-                        "whoahaow/rjsxrd",
-                        "barry-far/V2ray-Configs",
-                        "Epodonios/v2ray-configs",
-                        "yebekhe/TelegramV2rayCollector",
-                        "soroushmirzaei/telegram-configs-collector",
-                        "aviamastersgh/vpn-free-russia",
-                        "Edsel-Rahimi/Ariston",
-                        "cbusifabcap/daily_free_vpn",
-                        "peasoft/NoMoreWalls",
-                        "mfuu/v2ray",
-                        "Leon406/SubCrawler",
-                        "NiREvil/vless",
-                        "Kwinshadow/TelegramV2rayCollector"
+                        "whoahaow/rjsxrd", "barry-far/V2ray-Configs", "Epodonios/v2ray-configs",
+                        "yebekhe/TelegramV2rayCollector", "soroushmirzaei/telegram-configs-collector",
+                        "aviamastersgh/vpn-free-russia", "Edsel-Rahimi/Ariston", "cbusifabcap/daily_free_vpn",
+                        "peasoft/NoMoreWalls", "mfuu/v2ray", "Leon406/SubCrawler", "NiREvil/vless",
+                        "Kwinshadow/TelegramV2rayCollector", "vpei/Free-Node-Merge", "ZywChannel/free"
                     )
                 )
 
                 coroutineScope {
                     val customJob = async {
-                        customUrls.map { u -> async { streamSubscriptionFile(u, "СВОЙ", maxPerFile = 500) } }.awaitAll()
+                        customUrls.map { u -> async { streamSubscriptionFile(u, "СВОЙ", maxPerFile = 600) } }.awaitAll()
                     }
                     val worldJob = async {
-                        globalWorldStreams.map { seedUrl -> async { streamSubscriptionFile(seedUrl, maxPerFile = 220) } }.awaitAll()
+                        globalWorldStreams.map { seedUrl -> async { streamSubscriptionFile(seedUrl, maxPerFile = 250) } }.awaitAll()
                     }
                     val ghSearchJob = async {
-                        val searchTopics = listOf(
-                            "vless+reality+sub",
-                            "hysteria2+subscription",
-                            "v2ray+bypass+russia",
-                            "vless+workers+sub",
-                            "v2ray+free+nodes+2026"
-                        )
+                        val searchTopics = listOf("vless+reality+sub", "hysteria2+subscription", "v2ray+bypass+russia", "vless+workers+sub", "v2ray+free+nodes+2026", "vless+cdn+whitelist")
                         searchTopics.map { query ->
                             async {
                                 val html = NetworkResolver.fetchText("$ghWeb/search?q=$query&type=repositories&s=updated&o=desc")
                                 if (html != null) {
-                                    extractRepoNamesFromHtml(html).take(10).forEach { discoveredRepos.add(it) }
+                                    extractRepoNamesFromHtml(html).take(12).forEach { discoveredRepos.add(it) }
                                 }
                             }
                         }.awaitAll()
                     }
                     val gistApiJob = async {
                         try {
-                            val gistsJson = NetworkResolver.fetchText("$ghApi/gists/public?per_page=50")
+                            val gistsJson = NetworkResolver.fetchText("$ghApi/gists/public?per_page=60")
                             if (gistsJson != null) {
                                 val arr = JSONArray(gistsJson)
                                 for (i in 0 until arr.length()) {
@@ -202,7 +190,7 @@ class SmartScoutEngine(private val context: Context) {
                                         val fname = fObj.optString("filename").lowercase()
                                         val rawUrl = fObj.optString("raw_url")
                                         if (rawUrl.isNotBlank() && (fname.contains("v2ray") || fname.contains("vless") || fname.contains("sub") || fname.contains("reality") || fname.contains("node"))) {
-                                            streamSubscriptionFile(rawUrl, "Gist", maxPerFile = 300)
+                                            streamSubscriptionFile(rawUrl, "Gist", maxPerFile = 350)
                                         }
                                     }
                                 }
@@ -210,20 +198,22 @@ class SmartScoutEngine(private val context: Context) {
                         } catch (_: Exception) {}
                         val gistHtml = NetworkResolver.fetchText("$gistWeb/search?q=vless+reality&s=updated")
                         if (gistHtml != null) {
-                            extractSubscriptionFileUrls(gistHtml).take(10).map { gistUrl ->
+                            extractSubscriptionFileUrls(gistHtml).take(12).map { gistUrl ->
                                 async { streamSubscriptionFile(gistUrl, "GistWeb", maxPerFile = 250) }
                             }.awaitAll()
                         }
                     }
                     val gitlabJob = async {
                         try {
-                            val glJson = NetworkResolver.fetchText("$gitlabApi?search=v2ray&order_by=last_activity_at&per_page=10")
+                            val glJson = NetworkResolver.fetchText("$gitlabApi?search=v2ray&order_by=last_activity_at&per_page=12")
                             if (glJson != null) {
                                 val regexWeb = Regex(""""web_url":"(https://[^"]+)"""")
-                                regexWeb.findAll(glJson).take(8).forEach { m ->
-                                    val projectUrl = m.groupValues
-                                    streamSubscriptionFile("$projectUrl/-/raw/main/sub.txt", "GitLab")
-                                    streamSubscriptionFile("$projectUrl/-/raw/main/README.md", "GitLab")
+                                regexWeb.findAll(glJson).take(10).forEach { m ->
+                                    val projectUrl = m.groupValues.drop(1).firstOrNull() ?: ""
+                                    if (projectUrl.isNotBlank()) {
+                                        streamSubscriptionFile("$projectUrl/-/raw/main/sub.txt", "GitLab")
+                                        streamSubscriptionFile("$projectUrl/-/raw/main/README.md", "GitLab")
+                                    }
                                 }
                             }
                         } catch (_: Exception) {}
@@ -234,7 +224,7 @@ class SmartScoutEngine(private val context: Context) {
                 NetworkResolver.log("Глобальная разведка нашла ${discoveredRepos.size} активных баз. Читаем README...")
 
                 coroutineScope {
-                    discoveredRepos.take(30).map { repo ->
+                    discoveredRepos.take(40).map { repo ->
                         async {
                             val readmeText = NetworkResolver.fetchText("$ghCdn/$repo@main/README.md")
                                 ?: NetworkResolver.fetchText("$ghCdn/$repo@master/README.md")
@@ -243,8 +233,8 @@ class SmartScoutEngine(private val context: Context) {
                             if (readmeText != null) {
                                 val extractedSubs = extractSubscriptionFileUrls(readmeText)
                                 if (extractedSubs.isNotEmpty()) {
-                                    extractedSubs.take(8).map { subUrl ->
-                                        async { streamSubscriptionFile(subUrl, maxPerFile = 200) }
+                                    extractedSubs.take(10).map { subUrl ->
+                                        async { streamSubscriptionFile(subUrl, maxPerFile = 220) }
                                     }.awaitAll()
                                 }
                             }
@@ -272,30 +262,14 @@ class SmartScoutEngine(private val context: Context) {
             .map { it.value.trimEnd('.', ',', ';') }
             .filter { url ->
                 val lower = url.lowercase()
-                val isUsefulHost = lower.contains("githubusercontent") ||
-                        lower.contains("jsdelivr") ||
-                        lower.contains("gitlab") ||
-                        lower.contains("gist") ||
-                        lower.contains("workers.dev") ||
-                        lower.contains("pages.dev") ||
-                        lower.contains("codeberg") ||
-                        lower.contains("rentry") ||
-                        lower.contains("pastebin")
-                val isSubFile = lower.endsWith(".txt") ||
-                        lower.contains("sub") ||
-                        lower.contains("reality") ||
-                        lower.contains("hysteria") ||
-                        lower.contains("vless") ||
-                        lower.contains("bypass") ||
-                        lower.contains("white") ||
-                        lower.contains("base64") ||
-                        lower.contains("merge") ||
-                        lower.contains("raw")
-                val notImageOrDoc = !lower.endsWith(".png") &&
-                        !lower.endsWith(".jpg") &&
-                        !lower.endsWith(".svg") &&
-                        !lower.endsWith(".md") &&
-                        !lower.endsWith(".apk")
+                val isUsefulHost = lower.contains("githubusercontent") || lower.contains("jsdelivr") ||
+                        lower.contains("gitlab") || lower.contains("gist") || lower.contains("workers.dev") ||
+                        lower.contains("pages.dev") || lower.contains("codeberg") || lower.contains("rentry") || lower.contains("pastebin")
+                val isSubFile = lower.endsWith(".txt") || lower.contains("sub") || lower.contains("reality") ||
+                        lower.contains("hysteria") || lower.contains("vless") || lower.contains("bypass") ||
+                        lower.contains("white") || lower.contains("base64") || lower.contains("merge") || lower.contains("raw")
+                val notImageOrDoc = !lower.endsWith(".png") && !lower.endsWith(".jpg") &&
+                        !lower.endsWith(".svg") && !lower.endsWith(".md") && !lower.endsWith(".apk")
                 isUsefulHost && isSubFile && notImageOrDoc
             }
             .distinct()
@@ -303,10 +277,10 @@ class SmartScoutEngine(private val context: Context) {
     }
 
     private fun extractRepoNamesFromHtml(html: String): List<String> {
-     val regex = Regex("""href="/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)"""")
-     val blacklist = setOf("features", "topics", "trending", "collections", "events", "sponsors", "login", "signup", "search", "settings", "about", "pricing", "orgs", "apps")
-     return regex.findAll(html)
-         .map { it.groupValues[1] }
+        val regex = Regex("""href="/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)"""")
+        val blacklist = setOf("features", "topics", "trending", "collections", "events", "sponsors", "login", "signup", "search", "settings", "about", "pricing", "orgs", "apps")
+        return regex.findAll(html)
+            .mapNotNull { it.groupValues.drop(1).firstOrNull() }
             .filter { path ->
                 val owner = path.substringBefore("/").lowercase()
                 !blacklist.contains(owner) && !path.contains(".")
@@ -318,43 +292,61 @@ class SmartScoutEngine(private val context: Context) {
     private fun updateBucketsLive(nodes: List<VpnNode>, isFinal: Boolean) {
         val resultBuckets = mutableListOf<CountryBucket>()
 
-        val bsNodes = nodes.filter { it.isBypassBs }
-            .sortedByDescending { it.priorityScore }
-            .take(35)
+        val allBsNodes = nodes.filter { it.isBypassBs }
+            .sortedWith(compareBy({ it.countryName }, { -it.priorityScore }))
 
-        if (bsNodes.isNotEmpty()) {
+        if (allBsNodes.isNotEmpty()) {
             resultBuckets.add(
                 CountryBucket(
-                    countryCode = "BS_MODE",
-                    countryName = "Режим БС (Белые списки / CDN)",
+                    countryCode = "BS_ALL",
+                    countryName = "Режим БС (Все страны по списку)",
                     flag = "🛡️",
-                    nodes = bsNodes,
+                    nodes = allBsNodes.take(40),
                     health = RegionHealth.WHITE_LIST_BS,
-                    minPing = bsNodes.minOf { it.pingMs },
-                    maxSpeedMbps = bsNodes.maxOf { it.estimatedMbps },
-                    avgLoadPercent = bsNodes.map { it.loadPercent }.average().toInt()
+                    minPing = allBsNodes.minOf { it.pingMs },
+                    maxSpeedMbps = allBsNodes.maxOf { it.estimatedMbps },
+                    avgLoadPercent = allBsNodes.map { it.loadPercent }.average().toInt()
                 )
             )
+
+            allBsNodes.groupBy { it.countryCode }.forEach { (code, bsList) ->
+                if (bsList.size >= 2) {
+                    val first = bsList.first()
+                    val sortedBs = bsList.sortedByDescending { it.priorityScore }
+                    resultBuckets.add(
+                        CountryBucket(
+                            countryCode = "BS_$code",
+                            countryName = "БС-мост: ${first.countryName}",
+                            flag = "🛡️${first.flag}",
+                            nodes = sortedBs,
+                            health = RegionHealth.WHITE_LIST_BS,
+                            minPing = sortedBs.minOf { it.pingMs },
+                            maxSpeedMbps = sortedBs.maxOf { it.estimatedMbps },
+                            avgLoadPercent = sortedBs.map { it.loadPercent }.average().toInt()
+                        )
+                    )
+                }
+            }
         }
 
         val eliteNodes = nodes.filter { !it.isFallbackOnly }
         val countryBuckets = eliteNodes.groupBy { it.countryCode }.mapNotNull { (code, list) ->
-            val meta = GeoWhitelist.ALLOWED[code] ?: return@mapNotNull null
+            val first = list.firstOrNull() ?: return@mapNotNull null
             val sorted = list.sortedByDescending { it.priorityScore }
             val minPing = sorted.minOf { it.pingMs }
             val maxSpeed = sorted.maxOf { it.estimatedMbps }
             val avgLoad = sorted.map { it.loadPercent }.average().toInt()
 
             val health = when {
-                sorted.size >= 3 && minPing < 110L && avgLoad <= 45 -> RegionHealth.EXCELLENT
-                sorted.size >= 1 && minPing < 165L -> RegionHealth.MODERATE
+                sorted.size >= 3 && minPing < 115L && avgLoad <= 45 -> RegionHealth.EXCELLENT
+                sorted.size >= 1 && minPing < 175L -> RegionHealth.MODERATE
                 else -> RegionHealth.DEGRADED
             }
 
             CountryBucket(
                 countryCode = code,
-                countryName = meta.name,
-                flag = meta.flag,
+                countryName = first.countryName,
+                flag = first.flag,
                 nodes = sorted,
                 health = health,
                 minPing = minPing,
@@ -370,7 +362,7 @@ class SmartScoutEngine(private val context: Context) {
             val emergencyPool = (eliteNodes + fallbackNodes)
                 .distinctBy { it.host + it.port }
                 .sortedBy { it.pingMs }
-                .take(25)
+                .take(30)
 
             if (emergencyPool.isNotEmpty()) {
                 resultBuckets.add(
