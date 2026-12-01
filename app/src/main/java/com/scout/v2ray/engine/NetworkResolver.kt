@@ -3,123 +3,134 @@ package com.scout.v2ray.engine
 import android.util.Base64
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import okhttp3.ConnectionPool
-import okhttp3.Dns
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import java.io.BufferedReader
 import java.io.InputStreamReader
-import java.net.Inet4Address
-import java.net.InetAddress
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.CopyOnWriteArrayList
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentLinkedQueue
 
 object NetworkResolver {
-    private val allLogsBuffer = CopyOnWriteArrayList<String>()
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs
-
-    private val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-    private const val MAX_STREAM_BYTES = 100L * 1024L * 1024L
-
-    fun log(msg: String) {
-        val entry = "[${timeFormat.format(Date())}] $msg"
-        allLogsBuffer.add(entry)
-        _logs.value = allLogsBuffer.toList()
-    }
-
-    fun getFullLogText(): String = allLogsBuffer.joinToString("\n")
+    private val logQueue = ConcurrentLinkedQueue<String>()
 
     fun clearLogs() {
-        allLogsBuffer.clear()
+        logQueue.clear()
         _logs.value = emptyList()
     }
 
-    private fun buildFreshBrowserClient(): OkHttpClient {
-        val ipv4Dns = object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val all = Dns.SYSTEM.lookup(hostname)
-                val v4 = all.filterIsInstance<Inet4Address>()
-                return v4.ifEmpty { all }
-            }
-        }
+    fun getFullLogText(): String = logQueue.joinToString("\n")
 
-        return OkHttpClient.Builder()
-            .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
-            .dns(ipv4Dns)
-            .connectTimeout(2500, TimeUnit.MILLISECONDS)
-            .readTimeout(6000, TimeUnit.MILLISECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
+    fun log(msg: String) {
+        val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        logQueue.add("[$time] $msg")
+        while (logQueue.size > 600) {
+            logQueue.poll()
+        }
+        _logs.value = logQueue.toList()
     }
 
-    fun fetchText(url: String, silent: Boolean = false): String? {
-        val client = buildFreshBrowserClient()
-        for (targetUrl in buildMirrorList(url)) {
-            val shortName = targetUrl.substringAfter("://").take(42)
-            try {
-                val req = Request.Builder()
-                    .url(targetUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
-                    .header("Cache-Control", "no-cache")
-                    .build()
+    fun buildMirrorUrls(originalUrl: String, isBlackoutMode: Boolean = false): List<String> {
+        val clean = originalUrl.trim()
+        val mirrors = linkedSetOf<String>()
 
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string() ?: ""
-                        if (body.length > 20) {
-                            if (!silent) log("OK (${resp.code}) [$shortName...] -> ${body.length} байт")
-                            return body
-                        }
+        if (!isBlackoutMode) {
+            mirrors.add(clean)
+        }
+
+        if (clean.contains("://githubusercontent.com")) {
+            val path = clean.substringAfter("://githubusercontent.com")
+            val parts = path.split("/", limit = 4)
+            if (parts.size >= 4) {
+                val user = parts.first()
+                val repo = parts.drop(1).first()
+                val branch = parts.drop(2).first()
+                val file = parts.drop(3).first()
+                mirrors.add("https://jsdelivr.net")
+                mirrors.add("https://jsdelivr.net")
+                mirrors.add("https://jsdelivr.net")
+            }
+            mirrors.add("https://gh-proxy.org")
+            mirrors.add("https://ghproxy.com")
+        } else if (clean.contains("gcore.jsdelivr.net/gh/")) {
+            mirrors.add(clean)
+            mirrors.add(clean.replace("gcore.jsdelivr.net", "fastly.jsdelivr.net"))
+            mirrors.add(clean.replace("gcore.jsdelivr.net", "testingcf.jsdelivr.net"))
+            val rawEquivalent = clean
+                .replace("https://jsdelivr.net", "https://://githubusercontent.com")
+                .replace("@", "/")
+            if (!isBlackoutMode) {
+                mirrors.add(rawEquivalent)
+            }
+            mirrors.add("https://gh-proxy.org")
+        } else {
+            mirrors.add(clean)
+        }
+        return mirrors.toList()
+    }
+    fun fetchText(urlStr: String, silent: Boolean = false, timeoutMs: Int = 6500): String? {
+        return try {
+            val conn = URL(urlStr).openConnection() as HttpURLConnection
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", "v2rayNG/1.9.10")
+            val code = conn.responseCode
+            if (code in 200..299) {
+                val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                if (!silent) log("OK ($code) [${urlStr.substringAfter("://").take(42)}] -> ${body.length} байт")
+                body
+            } else {
+                if (!silent) log("HTTP $code [${urlStr.substringAfter("://").take(42)}]")
+                null
+            }
+        } catch (e: Exception) {
+            if (!silent) log("СБОЙ [${e.javaClass.simpleName}] -> ${urlStr.substringAfter("://").take(42)}")
+            null
+        }
+    }
+
+    fun streamLinesWithMirrors(
+        originalUrl: String,
+        isBlackoutMode: Boolean = false,
+        onLine: (String) -> Unit
+    ): Boolean {
+        val candidates = buildMirrorUrls(originalUrl, isBlackoutMode)
+        val timeout = if (isBlackoutMode) 4000 else 6500
+
+        for (candidate in candidates) {
+            try {
+                val conn = URL(candidate).openConnection() as HttpURLConnection
+                conn.connectTimeout = timeout
+                conn.readTimeout = timeout
+                conn.instanceFollowRedirects = true
+                conn.setRequestProperty("User-Agent", "v2rayNG/1.9.10")
+
+                if (conn.responseCode in 200..299) {
+                    val rawBytes = conn.inputStream.use { it.readBytes() }
+                    if (rawBytes.isEmpty()) continue
+
+                    val textContent = String(rawBytes, Charsets.UTF_8).trim()
+                    val decodedContent = if (looksLikeBase64(textContent)) {
+                        tryDecodeBase64(textContent) ?: textContent
+                    } else {
+                        textContent
                     }
-                }
-            } catch (_: Exception) {
-            }
-        }
-        return null
-    }
 
-    fun streamLinesWithMirrors(url: String, onLine: (String) -> Unit): Boolean {
-        val client = buildFreshBrowserClient()
-        for (targetUrl in buildMirrorList(url)) {
-            val shortName = targetUrl.substringAfter("://").take(42)
-            try {
-                val req = Request.Builder()
-                    .url(targetUrl)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
-                    .header("Cache-Control", "no-cache")
-                    .build()
-
-                client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val stream = resp.body?.byteStream() ?: return@use
-                        val reader = BufferedReader(InputStreamReader(stream, Charsets.UTF_8), 32 * 1024)
-                        var bytesRead = 0L
+                    BufferedReader(InputStreamReader(decodedContent.byteInputStream(Charsets.UTF_8))).use { reader ->
                         var line: String?
                         while (reader.readLine().also { line = it } != null) {
-                            val current = line ?: continue
-                            bytesRead += current.length
-                            if (bytesRead > MAX_STREAM_BYTES) break
-                            if (current.isNotBlank()) {
-                                if (!current.contains("://") && current.length in 60..2000 && !current.contains("<")) {
-                                    try {
-                                        val decoded = String(Base64.decode(current.trim(), Base64.DEFAULT))
-                                        decoded.lines().forEach { onLine(it) }
-                                    } catch (_: Exception) {
-                                        onLine(current)
-                                    }
-                                } else {
-                                    onLine(current)
-                                }
+                            val trimmed = line?.trim() ?: continue
+                            if (trimmed.isNotEmpty()) {
+                                onLine(trimmed)
                             }
                         }
-                        log("Поток [$shortName...] -> ${bytesRead / 1024} КБ")
-                        return true
                     }
+                    log("Поток завершен [${candidate.substringAfter("://").take(42)}] -> прочитано ${rawBytes.size / 1024} КБ")
+                    return true
                 }
             } catch (_: Exception) {
             }
@@ -127,17 +138,21 @@ object NetworkResolver {
         return false
     }
 
-    private fun buildMirrorList(url: String): List<String> {
-        val list = mutableListOf(url)
-        if (url.contains("://githubusercontent.com")) {
-            val path = url.substringAfter("://githubusercontent.com")
-            val parts = path.split("/", limit = 4)
-            if (parts.size == 4) {
-                val (user, repo, branch, file) = parts
-                val gcore = listOf("gcore", "jsdelivr", "net").joinToString(".")
-                list.add("https://$gcore/gh/$user/$repo@$branch/$file")
-            }
+    private fun looksLikeBase64(text: String): Boolean {
+        if (text.length < 40) return false
+        if (text.contains("://")) return false
+        val sample = text.take(120).replace("\n", "").replace("\r", "")
+        return sample.matches(Regex("^[A-Za-z0-9+/=_-]+$"))
+    }
+
+    private fun tryDecodeBase64(b64: String): String? {
+        return try {
+            val cleaned = b64.replace("\n", "").replace("\r", "").trim()
+            val flags = if (cleaned.contains("-") || cleaned.contains("_")) Base64.URL_SAFE else Base64.DEFAULT
+            val decoded = String(Base64.decode(cleaned, flags), Charsets.UTF_8)
+            if (decoded.contains("://")) decoded else null
+        } catch (_: Exception) {
+            null
         }
-        return list
     }
 }
