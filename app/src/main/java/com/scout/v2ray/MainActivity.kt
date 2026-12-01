@@ -130,7 +130,7 @@ fun ScoutMainScreen(
     if (showScriptDialog) {
         AlertDialog(
             onDismissRequest = { showScriptDialog = false },
-            title = { Text("Модуль поиска (JS / Источники)", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("Модуль поиска (scout_script.js)", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
                     Text(
@@ -253,7 +253,7 @@ fun ScoutMainScreen(
                     Button(
                         onClick = {
                             NetworkResolver.clearLogs()
-                            NetworkResolver.log("Запуск модульной разведки (порог ${targetSpeed.toInt()} Мбит/с)...")
+                            NetworkResolver.log("Запуск разведки БС-пробив + мир (порог ${targetSpeed.toInt()} Мбит/с)...")
                             onStartBackgroundScan(targetSpeed)
                         },
                         enabled = !isScanning,
@@ -460,13 +460,21 @@ fun CountryAccordionCard(
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "${node.protocol} • ${node.host}",
+                                        text = "${node.protocol} • ${node.resolvedIp}",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
                                         modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    if (node.isAiReady) {
+                                    if (node.isBlackoutVerified) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "🔥 ГЛУШИЛКА OK",
+                                            fontSize = 10.sp,
+                                            color = Color(0xFF69F0AE),
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    } else if (node.isAiReady) {
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
                                             text = "🤖 ИИ",
@@ -483,7 +491,7 @@ fun CountryAccordionCard(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "SNI: ${node.sni}",
+                                    text = "Облако: ${node.ispName} • SNI: ${node.sni}",
                                     fontSize = 10.sp,
                                     color = Color.Gray,
                                     maxLines = 1
