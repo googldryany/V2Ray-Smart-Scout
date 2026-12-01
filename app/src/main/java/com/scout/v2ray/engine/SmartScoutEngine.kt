@@ -8,41 +8,40 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class SmartScoutEngine(private val context: Context) {
-    private val prefs = context.getSharedPreferences("scout_modular_v1", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("scout_modular_v2", Context.MODE_PRIVATE)
     private val internalScriptFile = File(context.filesDir, "scout_script.js")
 
     private val _buckets = MutableStateFlow<List<CountryBucket>>(emptyList())
     val buckets: StateFlow<List<CountryBucket>> = _buckets
 
-    private val _statusText = MutableStateFlow("Готов (Модульный движок)")
+    private val _statusText = MutableStateFlow("Готов (Внешний модуль scout_script.js)")
     val statusText: StateFlow<String> = _statusText
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning
 
-    // Внешний исполняемый скрипт поиска (источники + методы фильтрации и извлечения)
     val defaultScriptTemplate = """
-// ============================================================
-// ВНЕШНИЙ МОДУЛЬ ПОИСКА И ФИЛЬТРАЦИИ V2RAY SMART SCOUT
-// Можно править на телефоне и подключать без пересборки APK!
-// ============================================================
+// =========================================================================
+// ВНЕШНИЙ МОДУЛЬ ПОИСКА И ФИЛЬТРАЦИИ (scout_script.js)
+// Редактируйте источники, методы поиска и правила отбора без пересборки APK!
+// =========================================================================
 
 var CONFIG = {
-    workers: 80,
+    workers: 32,
     maxPerFile: 200,
-    maxQueue: 6000,
+    maxQueue: 5000,
     queries: [
         "vless+reality+sub",
         "hysteria2+subscription",
         "v2ray+bypass+russia",
         "vless+workers+sub",
+        "vless+yandex+reality",
         "v2ray+free+nodes+2026"
     ],
     repos: [
@@ -57,7 +56,9 @@ var CONFIG = {
         "NiREvil/vless",
         "Kwinshadow/TelegramV2rayCollector",
         "vpei/Free-Node-Merge",
-        "ZywChannel/free"
+        "ZywChannel/free",
+        "Andrejewild/bypass-whitelist",
+        "RKPchannel/RKP_bypass_configs"
     ],
     streams: [
         "https://jsdelivr.net",
@@ -78,22 +79,71 @@ var CONFIG = {
         "https://jsdelivr.net",
         "https://jsdelivr.net",
         "https://jsdelivr.net"
-    ]
+    ],
+    // Белые SNI и облака РФ для пробития региональных БС-глушилок
+    whiteSni: ["yandex", "vk.com", "mail.ru", "dzen.ru", "sber", "gosuslugi", "ozon", "wildberries", "mts", "megafon", "beeline", "tele2", "rt.ru"],
+    ruClouds: ["yandex", "vk", "mail.ru", "selectel", "timeweb", "edgecenter", "cloud.ru", "miran", "aeza", "beget", "reg.ru"],
+    aiClouds: ["hetzner", "ovh", "digitalocean", "leaseweb", "aeza", "vultr", "linode", "akamai", "scaleway", "contabo", "ionos", "oracle", "amazon", "google", "cloudflare"],
+    blockedCountries: ["CN", "IR", "KP", "TM", "BY"]
 };
 
-// Метод 1: Возвращает конфигурацию в ядро приложения
+// МЕТОД 1: Передача конфигурации в ядро
 function getScoutConfig() {
     return JSON.stringify(CONFIG);
 }
 
-// Метод 2: Пользовательский фильтр отбора строк перед проверкой скорости
-function filterLineHook(line) {
-    if (!line) return "";
-    var l = line.trim();
-    if (l.indexOf("vless://") === 0 || l.indexOf("hysteria2://") === 0 || l.indexOf("hy2://") === 0 || l.indexOf("trojan://") === 0) {
-        return l;
+// МЕТОД 2: Генерация поисковых URL (можно добавлять свои поисковики и зеркала)
+function buildSearchUrls() {
+    var urls = [
+        "https://gitlab.com",
+        "https://github.com",
+        "https://github.com"
+    ];
+    for (var i = 0; i < CONFIG.queries.length; i++) {
+        urls.push("https://github.com" + CONFIG.queries[i] + "&type=repositories&s=updated&o=desc");
     }
-    return "";
+    return JSON.stringify(urls);
+}
+
+// МЕТОД 3: Оценка и классификация каждого живого сервера (настраивается под любой регион!)
+function evaluateNode(n) {
+    var code = (n.countryCode || "").toUpperCase();
+    if (CONFIG.blockedCountries.indexOf(code) !== -1) {
+        return JSON.stringify({ accept: false });
+    }
+
+    var sni = (n.sni || "").toLowerCase();
+    var isp = (n.isp || "").toLowerCase();
+    var uri = (n.rawUri || "").toLowerCase();
+
+    var hasWhiteSni = CONFIG.whiteSni.some(function(k) { return sni.indexOf(k) !== -1; });
+    var isRuCloud = CONFIG.ruClouds.some(function(k) { return isp.indexOf(k) !== -1; });
+    var isCdn = (n.transport === "ws" || n.transport === "grpc" || n.transport === "xhttp");
+    var hasBsTag = uri.indexOf("relay") !== -1 || uri.indexOf("bridge") !== -1 || uri.indexOf("бс") !== -1 || uri.indexOf("обход") !== -1;
+
+    // Если входной сервер в РФ — берем ТОЛЬКО если это облачный БС-мост (Yandex/VK/Selectel и т.д.)
+    if (code === "RU") {
+        if (!isRuCloud && !hasBsTag) {
+            return JSON.stringify({ accept: false });
+        }
+        return JSON.stringify({
+            accept: true,
+            isBypassBs: true,
+            isAiReady: true,
+            isFallbackOnly: false
+        });
+    }
+
+    var isBypassBs = hasWhiteSni || isCdn || hasBsTag;
+    var isAiReady = CONFIG.aiClouds.some(function(k) { return isp.indexOf(k) !== -1; }) || n.protocol.indexOf("REALITY") !== -1;
+    var isFast = (n.estimatedMbps >= (n.targetMinSpeedMbps * 0.55) && n.pingMs <= 280) || n.pingMs <= 180;
+
+    return JSON.stringify({
+        accept: true,
+        isBypassBs: isBypassBs,
+        isAiReady: isAiReady,
+        isFallbackOnly: !isFast
+    });
 }
     """.trimIndent()
     fun getActiveScriptName(): String =
@@ -144,78 +194,96 @@ function filterLineHook(line) {
         val workers: Int,
         val maxPerFile: Int,
         val maxQueue: Int,
-        val queries: List<String>,
         val repos: List<String>,
-        val streams: List<String>
+        val streams: List<String>,
+        val searchUrls: List<String>
     )
 
-    // Безопасное выполнение внешнего JS-модуля через встроенный WebView (работает на Главном потоке)
-    private suspend fun evaluateScriptConfig(scriptCode: String): RuntimeConfig = withContext(Dispatchers.Main) {
+    private suspend fun callJsFunction(scriptCode: String, jsCall: String): String = withContext(Dispatchers.Main) {
         val deferred = CompletableDeferred<String>()
         try {
             val webView = WebView(context)
             webView.settings.javaScriptEnabled = true
-            val wrappedJs = "$scriptCode\n;getScoutConfig();"
-            webView.evaluateJavascript(wrappedJs) { result ->
+            webView.evaluateJavascript("$scriptCode\n;$jsCall;") { result ->
                 deferred.complete(result ?: "{}")
                 webView.destroy()
             }
-        } catch (t: Throwable) {
-            NetworkResolver.log("Ошибка JS-движка: ${t.message}")
+        } catch (_: Throwable) {
             deferred.complete("{}")
         }
-
-        val rawResult = withTimeoutOrNull(4000L) { deferred.await() } ?: "{}"
-        parseJsonConfig(rawResult)
+        val raw = withTimeoutOrNull(3500L) { deferred.await() } ?: "{}"
+        if (raw.startsWith("\"") && raw.endsWith("\"")) {
+            try { JSONObject("{\"v\":$raw}").getString("v") } catch (_: Exception) { raw }
+        } else raw
     }
 
-    private fun parseJsonConfig(rawJsonString: String): RuntimeConfig {
+    private suspend fun loadRuntimeFromScript(scriptCode: String): RuntimeConfig {
+        val cfgJson = callJsFunction(scriptCode, "getScoutConfig()")
+        val urlsJson = callJsFunction(scriptCode, "buildSearchUrls()")
+
         return try {
-            val unescaped = if (rawJsonString.startsWith("\"") && rawJsonString.endsWith("\"")) {
-                JSONObject("{\"v\":$rawJsonString}").getString("v")
-            } else rawJsonString
+            val obj = JSONObject(cfgJson)
+            val workers = obj.optInt("workers", 32).coerceIn(8, 120)
+            val maxPerFile = obj.optInt("maxPerFile", 200).coerceIn(20, 2000)
+            val maxQueue = obj.optInt("maxQueue", 5000).coerceIn(500, 25000)
 
-            val obj = JSONObject(unescaped)
-            val workers = obj.optInt("workers", 80).coerceIn(10, 150)
-            val maxPerFile = obj.optInt("maxPerFile", 200).coerceIn(30, 2000)
-            val maxQueue = obj.optInt("maxQueue", 6000).coerceIn(500, 25000)
-
-            fun readArr(key: String): List<String> {
-                val arr = obj.optJSONArray(key) ?: return emptyList()
+            fun readArr(o: JSONObject, key: String): List<String> {
+                val arr = o.optJSONArray(key) ?: return emptyList()
                 return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
             }
 
-            RuntimeConfig(
-                workers = workers,
-                maxPerFile = maxPerFile,
-                maxQueue = maxQueue,
-                queries = readArr("queries"),
-                repos = readArr("repos"),
-                streams = readArr("streams")
-            )
+            val searchList = try {
+                val arr = org.json.JSONArray(urlsJson)
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+            } catch (_: Exception) { emptyList() }
+
+            RuntimeConfig(workers, maxPerFile, maxQueue, readArr(obj, "repos"), readArr(obj, "streams"), searchList)
         } catch (e: Exception) {
-            NetworkResolver.log("Ошибка разбора CONFIG в скрипте: ${e.message}")
-            RuntimeConfig(80, 200, 6000, emptyList(), emptyList(), emptyList())
+            NetworkResolver.log("Ошибка разбора CONFIG: ${e.message}")
+            RuntimeConfig(32, 200, 5000, emptyList(), emptyList(), emptyList())
         }
     }
-    private val ghWeb = "https://" + listOf("github", "com").joinToString(".")
-    private val ghApi = "https://" + listOf("api", "github", "com").joinToString(".")
     private val ghRaw = "https://" + listOf("raw", "githubusercontent", "com").joinToString(".")
     private val ghCdn = "https://" + listOf("gcore", "jsdelivr", "net").joinToString(".") + "/gh"
-    private val gistWeb = "https://" + listOf("gist", "github", "com").joinToString(".")
-    private val gitlabApi = "https://" + listOf("gitlab", "com").joinToString(".") + "/api/v4/projects"
     private val linkRegex = Regex("""(vless|hysteria2|hy2|trojan)://[^\s"'<>]+""")
+
+    private fun evaluateNodeWithFallback(input: SpeedAndTunnelTester.NodeDecisionInput): SpeedAndTunnelTester.NodeDecisionOutput {
+        val code = input.countryCode.uppercase()
+        if (code in setOf("CN", "IR", "KP", "TM", "BY")) {
+            return SpeedAndTunnelTester.NodeDecisionOutput(false, false, false, true)
+        }
+        val sni = input.sni.lowercase()
+        val isp = input.isp.lowercase()
+        val uri = input.rawUri.lowercase()
+        val isRuCloud = listOf("yandex", "vk", "mail.ru", "selectel", "timeweb", "edgecenter", "cloud.ru", "miran", "aeza").any { isp.contains(it) }
+        val hasBsTag = uri.contains("relay") || uri.contains("bridge") || uri.contains("бс") || uri.contains("обход")
+
+        if (code == "RU") {
+            return if (isRuCloud || hasBsTag) {
+                SpeedAndTunnelTester.NodeDecisionOutput(true, isBypassBs = true, isAiReady = true, isFallbackOnly = false)
+            } else {
+                SpeedAndTunnelTester.NodeDecisionOutput(false, false, false, true)
+            }
+        }
+
+        val hasWhiteSni = listOf("yandex", "vk.com", "mail.ru", "dzen.ru", "sber", "gosuslugi", "ozon", "wildberries", "mts", "megafon", "beeline", "tele2", "rt.ru").any { sni.contains(it) }
+        val isCdn = input.transport in setOf("ws", "grpc", "xhttp")
+        val isBs = hasWhiteSni || isCdn || hasBsTag
+        val isAi = listOf("hetzner", "ovh", "digitalocean", "leaseweb", "aeza", "vultr", "linode", "akamai", "scaleway", "contabo", "ionos", "oracle", "amazon", "google", "cloudflare").any { isp.contains(it) } || input.protocol.contains("REALITY")
+        val isFast = (input.estimatedMbps >= (input.targetMinSpeedMbps * 0.55f) && input.pingMs <= 280L) || input.pingMs <= 180L
+        return SpeedAndTunnelTester.NodeDecisionOutput(true, isBs, isAi, !isFast)
+    }
 
     fun startScan(targetSpeedMbps: Float, scope: CoroutineScope) {
         if (_isScanning.value) return
         scope.launch(Dispatchers.IO) {
             _isScanning.value = true
             _buckets.value = emptyList()
-            _statusText.value = "Исполнение внешнего модуля поиска..."
+            _statusText.value = "Загрузка правил из внешнего модуля..."
 
             val scriptCode = getScriptText()
-            val cfg = evaluateScriptConfig(scriptCode)
-            NetworkResolver.log("Модуль [${getActiveScriptName()}]: ${cfg.streams.size} потоков, ${cfg.repos.size} репо, ${cfg.queries.size} запросов (${cfg.workers} воркеров)")
+            val cfg = loadRuntimeFromScript(scriptCode)
+            NetworkResolver.log("Модуль [${getActiveScriptName()}]: ${cfg.streams.size} потоков, ${cfg.repos.size} репо, ${cfg.searchUrls.size} поисковых URL (${cfg.workers} воркеров)")
 
             val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = cfg.maxQueue)
             val seenNodes = ConcurrentHashMap.newKeySet<String>()
@@ -254,7 +322,9 @@ function filterLineHook(line) {
                 val workersList = List(cfg.workers) {
                     launch {
                         for (candidate in testQueue) {
-                            val node = SpeedAndTunnelTester.testNodePerformance(candidate, targetSpeedMbps)
+                            val node = SpeedAndTunnelTester.testNodePerformance(candidate, targetSpeedMbps) { input ->
+                                evaluateNodeWithFallback(input)
+                            }
                             if (node != null) {
                                 foundNodes["${node.host}:${node.port}"] = node
                                 updateBucketsLive(foundNodes.values.toList(), isFinal = false)
@@ -274,58 +344,20 @@ function filterLineHook(line) {
                     val streamsJob = async {
                         cfg.streams.map { seedUrl -> async { streamSubscriptionFile(seedUrl) } }.awaitAll()
                     }
-                    val ghSearchJob = async {
-                        cfg.queries.map { query ->
+                    val searchUrlsJob = async {
+                        cfg.searchUrls.map { sUrl ->
                             async {
-                                val html = NetworkResolver.fetchText("$ghWeb/search?q=$query&type=repositories&s=updated&o=desc")
-                                if (html != null) {
-                                    extractRepoNamesFromHtml(html).take(12).forEach { discoveredRepos.add(it) }
+                                val body = NetworkResolver.fetchText(sUrl)
+                                if (body != null) {
+                                    extractRepoNamesFromHtml(body).take(12).forEach { discoveredRepos.add(it) }
+                                    extractSubscriptionFileUrls(body).take(10).forEach { sub ->
+                                        streamSubscriptionFile(sub, "Search")
+                                    }
                                 }
                             }
                         }.awaitAll()
                     }
-                    val gistApiJob = async {
-                        try {
-                            val gistsJson = NetworkResolver.fetchText("$ghApi/gists/public?per_page=50")
-                            if (gistsJson != null) {
-                                val arr = JSONArray(gistsJson)
-                                for (i in 0 until arr.length()) {
-                                    val filesObj = arr.getJSONObject(i).optJSONObject("files") ?: continue
-                                    val keys = filesObj.keys()
-                                    while (keys.hasNext()) {
-                                        val fObj = filesObj.optJSONObject(keys.next()) ?: continue
-                                        val fname = fObj.optString("filename").lowercase()
-                                        val rawUrl = fObj.optString("raw_url")
-                                        if (rawUrl.isNotBlank() && (fname.contains("v2ray") || fname.contains("vless") || fname.contains("sub") || fname.contains("reality") || fname.contains("node"))) {
-                                            streamSubscriptionFile(rawUrl, "Gist")
-                                        }
-                                    }
-                                }
-                            }
-                        } catch (_: Exception) {}
-                        val gistHtml = NetworkResolver.fetchText("$gistWeb/search?q=vless+reality&s=updated")
-                        if (gistHtml != null) {
-                            extractSubscriptionFileUrls(gistHtml).take(10).map { gistUrl ->
-                                async { streamSubscriptionFile(gistUrl, "GistWeb") }
-                            }.awaitAll()
-                        }
-                    }
-                    val gitlabJob = async {
-                        try {
-                            val glJson = NetworkResolver.fetchText("$gitlabApi?search=v2ray&order_by=last_activity_at&per_page=10")
-                            if (glJson != null) {
-                                val regexWeb = Regex(""""web_url":"(https://[^"]+)"""")
-                                regexWeb.findAll(glJson).take(8).forEach { m ->
-                                    val projectUrl = m.groupValues.drop(1).firstOrNull() ?: ""
-                                    if (projectUrl.isNotBlank()) {
-                                        streamSubscriptionFile("$projectUrl/-/raw/main/sub.txt", "GitLab")
-                                        streamSubscriptionFile("$projectUrl/-/raw/main/README.md", "GitLab")
-                                    }
-                                }
-                            }
-                        } catch (_: Exception) {}
-                    }
-                    awaitAll(streamsJob, ghSearchJob, gistApiJob, gitlabJob)
+                    awaitAll(streamsJob, searchUrlsJob)
                 }
 
                 NetworkResolver.log("Разведка нашла ${discoveredRepos.size} активных баз. Читаем README...")
@@ -400,13 +432,13 @@ function filterLineHook(line) {
         val resultBuckets = mutableListOf<CountryBucket>()
 
         val allBsNodes = nodes.filter { it.isBypassBs }
-            .sortedWith(compareBy({ it.countryName }, { -it.priorityScore }))
+            .sortedWith(compareBy({ it.countryCode != "RU" }, { it.countryName }, { -it.priorityScore }))
 
         if (allBsNodes.isNotEmpty()) {
             resultBuckets.add(
                 CountryBucket(
                     countryCode = "BS_ALL",
-                    countryName = "Режим БС (Все страны по списку)",
+                    countryName = "Режим БС (RU-Облако + CDN по странам)",
                     flag = "🛡️",
                     nodes = allBsNodes.take(40),
                     health = RegionHealth.WHITE_LIST_BS,
@@ -417,7 +449,7 @@ function filterLineHook(line) {
             )
 
             allBsNodes.groupBy { it.countryCode }.forEach { (code, bsList) ->
-                if (bsList.size >= 2) {
+                if (bsList.isNotEmpty()) {
                     val first = bsList.first()
                     val sortedBs = bsList.sortedByDescending { it.priorityScore }
                     resultBuckets.add(
