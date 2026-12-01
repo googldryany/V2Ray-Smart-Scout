@@ -84,6 +84,7 @@ object SpeedAndTunnelTester {
     suspend fun testNodePerformance(
         candidate: RawNodeCandidate,
         targetMinSpeedMbps: Float,
+        isBlackoutMode: Boolean,
         ruleEvaluator: (NodeDecisionInput) -> NodeDecisionOutput
     ): VpnNode? = withContext(Dispatchers.IO) {
         try {
@@ -97,17 +98,20 @@ object SpeedAndTunnelTester {
             val sslContext = SSLContext.getInstance("TLSv1.3")
             sslContext.init(null, trustAll, SecureRandom())
 
-            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1400) ?: return@withContext null
+            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1200) ?: return@withContext null
             if (ping1 > 650L) return@withContext null
 
-            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1500) ?: (ping1 + 50L)
+            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1300) ?: (ping1 + 40L)
 
             val avgPing = (ping1 + ping2) / 2L
             val jitter = abs(ping1 - ping2)
             val loadPercent = ((jitter * 1.5f) + (avgPing * 0.10f)).toInt().coerceIn(5, 95)
 
-            val geo = resolveGeoDetails(ip) ?: return@withContext null
-            val countryMeta = GeoWhitelist.resolveMeta(geo.countryCode) ?: return@withContext null
+            // В режиме глушилок GeoIP-сайты могут быть недоступны — не отбрасываем сервер!
+            val geo = if (isBlackoutMode) null else resolveGeoDetails(ip)
+            val code = geo?.countryCode ?: "BS"
+            val isp = geo?.isp ?: "RU-Bypass / Whitelist"
+            val countryMeta = GeoWhitelist.resolveMeta(code) ?: GeoWhitelist.CountryMeta("BS", "БС-Пробив", "🛡️")
 
             val baseBandwidth = when {
                 candidate.protocol.contains("HYSTERIA2") -> 150f
@@ -117,7 +121,6 @@ object SpeedAndTunnelTester {
             val latencyPenalty = (avgPing * 0.30f) + (jitter * 0.45f)
             val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(12f)
 
-            // Передаем решение во внешний скрипт scout_script.js
             val decision = ruleEvaluator(
                 NodeDecisionInput(
                     rawUri = candidate.rawUri,
@@ -127,18 +130,19 @@ object SpeedAndTunnelTester {
                     port = candidate.port,
                     sni = candidate.sni,
                     countryCode = countryMeta.code,
-                    isp = geo.isp,
+                    isp = isp,
                     pingMs = avgPing,
                     loadPercent = loadPercent,
                     estimatedMbps = estimatedMbps,
-                    targetMinSpeedMbps = targetMinSpeedMbps
+                    targetMinSpeedMbps = targetMinSpeedMbps,
+                    isBlackoutMode = isBlackoutMode
                 )
             )
 
             if (!decision.accept) return@withContext null
 
-            val bsTag = if (decision.isBypassBs) " [БС-МОСТ]" else ""
-            NetworkResolver.log("ЖИВОЙ [${countryMeta.code}]$bsTag ${candidate.protocol} | ${avgPing}мс | Нагр.${loadPercent}% | ~${estimatedMbps.toInt()}Мбит | ${geo.isp.take(18)}")
+            val bsTag = if (decision.isBypassBs || isBlackoutMode) " [БС-ПРОБИВ]" else ""
+            NetworkResolver.log("ЖИВОЙ [${countryMeta.code}]$bsTag ${candidate.protocol} | ${avgPing}мс | Нагр.${loadPercent}% | ~${estimatedMbps.toInt()}Мбит")
 
             return@withContext VpnNode(
                 id = UUID.randomUUID().toString(),
@@ -155,7 +159,7 @@ object SpeedAndTunnelTester {
                 loadPercent = loadPercent,
                 estimatedMbps = estimatedMbps,
                 isAiReady = decision.isAiReady,
-                isBypassBs = decision.isBypassBs,
+                isBypassBs = decision.isBypassBs || isBlackoutMode,
                 isFallbackOnly = decision.isFallbackOnly
             )
         } catch (_: Exception) {
@@ -195,34 +199,6 @@ object SpeedAndTunnelTester {
                 }
             }
         } catch (_: Exception) {}
-
-        try {
-            val t2 = NetworkResolver.fetchText("https://" + listOf("api", "country", "is").joinToString(".") + "/$ip", silent = true)
-            if (t2 != null) {
-                val code = JSONObject(t2).optString("country")
-                if (code.length == 2) {
-                    val details = GeoDetails(code, "")
-                    geoCache[ip] = details
-                    return details
-                }
-            }
-        } catch (_: Exception) {}
-
-        try {
-            val t3 = NetworkResolver.fetchText("http://" + listOf("ip-api", "com").joinToString(".") + "/json/$ip?fields=status,countryCode,isp", silent = true)
-            if (t3 != null) {
-                val j3 = JSONObject(t3)
-                if (j3.optString("status") == "success") {
-                    val code = j3.optString("countryCode")
-                    val isp = j3.optString("isp")
-                    if (code.length == 2) {
-                        val details = GeoDetails(code, isp)
-                        geoCache[ip] = details
-                        return details
-                    }
-                }
-            }
-        } catch (_: Exception) {}
         return null
     }
 
@@ -249,7 +225,8 @@ object SpeedAndTunnelTester {
         val pingMs: Long,
         val loadPercent: Int,
         val estimatedMbps: Float,
-        val targetMinSpeedMbps: Float
+        val targetMinSpeedMbps: Float,
+        val isBlackoutMode: Boolean
     )
 
     data class NodeDecisionOutput(
