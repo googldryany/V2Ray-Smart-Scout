@@ -2,143 +2,145 @@ package com.scout.v2ray.engine
 
 import android.content.Context
 import android.net.Uri
-import android.os.Environment
+import android.webkit.WebView
 import com.scout.v2ray.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class SmartScoutEngine(private val context: Context) {
-    private val prefs = context.getSharedPreferences("scout_local_db_prefs", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("scout_modular_v1", Context.MODE_PRIVATE)
+    private val internalScriptFile = File(context.filesDir, "scout_script.js")
 
     private val _buckets = MutableStateFlow<List<CountryBucket>>(emptyList())
     val buckets: StateFlow<List<CountryBucket>> = _buckets
 
-    private val _statusText = MutableStateFlow("Готов к работе с локальной базой")
+    private val _statusText = MutableStateFlow("Готов (Модульный движок)")
     val statusText: StateFlow<String> = _statusText
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning
 
-    private val ghWeb = "https://" + listOf("github", "com").joinToString(".")
-    private val ghApi = "https://" + listOf("api", "github", "com").joinToString(".")
-    private val ghRaw = "https://" + listOf("raw", "githubusercontent", "com").joinToString(".")
-    private val ghCdn = "https://" + listOf("gcore", "jsdelivr", "net").joinToString(".") + "/gh"
-    private val gistWeb = "https://" + listOf("gist", "github", "com").joinToString(".")
-    private val gitlabApi = "https://" + listOf("gitlab", "com").joinToString(".") + "/api/v4/projects"
+    // Внешний исполняемый скрипт поиска (источники + методы фильтрации и извлечения)
+    val defaultScriptTemplate = """
+// ============================================================
+// ВНЕШНИЙ МОДУЛЬ ПОИСКА И ФИЛЬТРАЦИИ V2RAY SMART SCOUT
+// Можно править на телефоне и подключать без пересборки APK!
+// ============================================================
 
-    private val linkRegex = Regex("""(vless|hysteria2|hy2|trojan)://[^\s"'<>]+""")
+var CONFIG = {
+    workers: 80,
+    maxPerFile: 200,
+    maxQueue: 6000,
+    queries: [
+        "vless+reality+sub",
+        "hysteria2+subscription",
+        "v2ray+bypass+russia",
+        "vless+workers+sub",
+        "v2ray+free+nodes+2026"
+    ],
+    repos: [
+        "whoahaow/rjsxrd",
+        "barry-far/V2ray-Configs",
+        "Epodonios/v2ray-configs",
+        "yebekhe/TelegramV2rayCollector",
+        "soroushmirzaei/telegram-configs-collector",
+        "peasoft/NoMoreWalls",
+        "mfuu/v2ray",
+        "Leon406/SubCrawler",
+        "NiREvil/vless",
+        "Kwinshadow/TelegramV2rayCollector",
+        "vpei/Free-Node-Merge",
+        "ZywChannel/free"
+    ],
+    streams: [
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net"
+    ]
+};
 
-    private val initialTemplateDb = """
-        # ЛОКАЛЬНАЯ БАЗА ИСТОЧНИКОВ V2RAY SMART SCOUT
-        WORKERS=80
-        MAX_PER_FILE=250
-        MAX_QUEUE=12000
+// Метод 1: Возвращает конфигурацию в ядро приложения
+function getScoutConfig() {
+    return JSON.stringify(CONFIG);
+}
 
-        QUERY=vless+reality+sub
-        QUERY=hysteria2+subscription
-        QUERY=v2ray+bypass+russia
-        QUERY=vless+workers+sub
-        QUERY=v2ray+free+nodes+2026
-
-        REPO=whoahaow/rjsxrd
-        REPO=barry-far/V2ray-Configs
-        REPO=Epodonios/v2ray-configs
-        REPO=yebekhe/TelegramV2rayCollector
-        REPO=soroushmirzaei/telegram-configs-collector
-        REPO=peasoft/NoMoreWalls
-        REPO=mfuu/v2ray
-        REPO=Leon406/SubCrawler
-        REPO=NiREvil/vless
-        REPO=Kwinshadow/TelegramV2rayCollector
-        REPO=vpei/Free-Node-Merge
-        REPO=ZywChannel/free
-
-        STREAM=$ghCdn/whoahaow/rjsxrd@main/github/v2ray/url
-        STREAM=$ghCdn/whoahaow/rjsxrd@main/github/v2ray/bypass
-        STREAM=$ghCdn/barry-far/V2ray-Configs@main/Sub1.txt
-        STREAM=$ghCdn/barry-far/V2ray-Configs@main/Sub2.txt
-        STREAM=$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/vless.txt
-        STREAM=$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/hysteria2.txt
-        STREAM=$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/reality
-        STREAM=$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/hysteria2
-        STREAM=$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/reality
-        STREAM=$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/hysteria
-        STREAM=$ghCdn/Surfboardv2ray/TGParse@main/splitted/reality
-        STREAM=$ghCdn/Surfboardv2ray/TGParse@main/splitted/hysteria2
-        STREAM=$ghCdn/MrMohebi/xray-proxy-grabber-telegram@master/collected-proxies/row-url/all.txt
-        STREAM=$ghCdn/ALIILAPRO/v2rayNG-Config@main/sub.txt
-        STREAM=$ghCdn/peasoft/NoMoreWalls@master/list_raw.txt
-        STREAM=$ghCdn/mfuu/v2ray@master/v2ray
-        STREAM=$ghCdn/Pawdroid/Free-servers@main/sub
-        STREAM=$ghCdn/freefq/free@master/v2
+// Метод 2: Пользовательский фильтр отбора строк перед проверкой скорости
+function filterLineHook(line) {
+    if (!line) return "";
+    var l = line.trim();
+    if (l.indexOf("vless://") === 0 || l.indexOf("hysteria2://") === 0 || l.indexOf("hy2://") === 0 || l.indexOf("trojan://") === 0) {
+        return l;
+    }
+    return "";
+}
     """.trimIndent()
-    private fun resolvePublicDbFile(): File {
-        val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-        val appFolder = File(docsDir, "V2RaySmartScout")
-        return try {
-            if (!appFolder.exists()) appFolder.mkdirs()
-            val file = File(appFolder, "sources_db.txt")
-            if (!file.exists()) {
-                file.writeText(initialTemplateDb)
-            }
-            file
-        } catch (_: Exception) {
-            val fallbackFile = File(context.getExternalFilesDir(null) ?: context.filesDir, "sources_db.txt")
-            if (!fallbackFile.exists()) fallbackFile.writeText(initialTemplateDb)
-            fallbackFile
+    fun getActiveScriptName(): String =
+        prefs.getString("script_label", "Встроенный модуль (scout_script.js)") ?: "Встроенный модуль"
+
+    fun getScriptText(): String {
+        val uriStr = prefs.getString("external_script_uri", null)
+        if (!uriStr.isNullOrBlank()) {
+            try {
+                val txt = context.contentResolver.openInputStream(Uri.parse(uriStr))?.bufferedReader()?.use { it.readText() }
+                if (!txt.isNullOrBlank()) return txt
+            } catch (_: Throwable) {}
         }
+        return if (internalScriptFile.exists()) internalScriptFile.readText() else defaultScriptTemplate
     }
 
-    init {
-        resolvePublicDbFile()
+    fun saveScriptText(code: String) {
+        prefs.edit().remove("external_script_uri").putString("script_label", "Локальный редактор").apply()
+        internalScriptFile.writeText(code)
     }
 
-    fun getDatabasePath(): String {
-        val customUriStr = prefs.getString("external_db_uri", null)
-        return if (!customUriStr.isNullOrBlank()) {
-            "Выбранный файл: ${Uri.parse(customUriStr).lastPathSegment ?: customUriStr}"
-        } else {
-            resolvePublicDbFile().absolutePath
-        }
-    }
-
-    fun importExternalFileUri(uri: Uri): Boolean {
+    fun bindExternalScriptUri(uri: Uri): Boolean {
         return try {
-            val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            if (!content.isNullOrBlank()) {
-                resolvePublicDbFile().writeText(content)
-                prefs.edit().putString("external_db_uri", uri.toString()).apply()
+            val txt = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            if (!txt.isNullOrBlank()) {
+                internalScriptFile.writeText(txt)
+                val name = uri.lastPathSegment ?: "external_script.js"
+                prefs.edit().putString("external_script_uri", uri.toString()).putString("script_label", name).apply()
                 true
             } else false
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
 
-    fun getLocalDatabaseText(): String {
-        val customUriStr = prefs.getString("external_db_uri", null)
-        if (!customUriStr.isNullOrBlank()) {
-            try {
-                val fresh = context.contentResolver.openInputStream(Uri.parse(customUriStr))?.bufferedReader()?.use { it.readText() }
-                if (!fresh.isNullOrBlank()) return fresh
-            } catch (_: Exception) {}
+    fun exportScriptToUri(uri: Uri): Boolean {
+        return try {
+            context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+                it.write(getScriptText())
+            }
+            true
+        } catch (_: Throwable) {
+            false
         }
-        val f = resolvePublicDbFile()
-        return if (f.exists()) f.readText() else initialTemplateDb
     }
 
-    fun saveLocalDatabaseText(rawText: String) {
-        prefs.edit().remove("external_db_uri").apply()
-        resolvePublicDbFile().writeText(rawText.trim())
-    }
-
-    private data class ParsedDatabase(
+    private data class RuntimeConfig(
         val workers: Int,
         val maxPerFile: Int,
         val maxQueue: Int,
@@ -147,63 +149,86 @@ class SmartScoutEngine(private val context: Context) {
         val streams: List<String>
     )
 
-    private fun parseLocalDatabase(): ParsedDatabase {
-        val localText = getLocalDatabaseText()
-        val lines = localText.lines()
-            .map { it.trim() }
-            .filter { it.isNotBlank() && !it.startsWith("#") }
-
-        var workers = 80
-        var maxPerFile = 250
-        var maxQueue = 12000
-        val queries = linkedSetOf<String>()
-        val repos = linkedSetOf<String>()
-        val streams = linkedSetOf<String>()
-
-        for (line in lines) {
-            when {
-                line.startsWith("WORKERS=", true) ->
-                    workers = line.substringAfter("=").trim().toIntOrNull()?.coerceIn(10, 150) ?: workers
-                line.startsWith("MAX_PER_FILE=", true) ->
-                    maxPerFile = line.substringAfter("=").trim().toIntOrNull()?.coerceIn(50, 2000) ?: maxPerFile
-                line.startsWith("MAX_QUEUE=", true) ->
-                    maxQueue = line.substringAfter("=").trim().toIntOrNull()?.coerceIn(500, 30000) ?: maxQueue
-                line.startsWith("QUERY=", true) ->
-                    queries.add(line.substringAfter("=").trim())
-                line.startsWith("REPO=", true) ->
-                    repos.add(line.substringAfter("=").trim())
-                line.startsWith("STREAM=", true) ->
-                    streams.add(line.substringAfter("=").trim())
-                line.startsWith("http://") || line.startsWith("https://") ->
-                    streams.add(line)
-                line.contains("/") && !line.contains(" ") ->
-                    repos.add(line)
+    // Безопасное выполнение внешнего JS-модуля через встроенный WebView (работает на Главном потоке)
+    private suspend fun evaluateScriptConfig(scriptCode: String): RuntimeConfig = withContext(Dispatchers.Main) {
+        val deferred = CompletableDeferred<String>()
+        try {
+            val webView = WebView(context)
+            webView.settings.javaScriptEnabled = true
+            val wrappedJs = "$scriptCode\n;getScoutConfig();"
+            webView.evaluateJavascript(wrappedJs) { result ->
+                deferred.complete(result ?: "{}")
+                webView.destroy()
             }
+        } catch (t: Throwable) {
+            NetworkResolver.log("Ошибка JS-движка: ${t.message}")
+            deferred.complete("{}")
         }
-        return ParsedDatabase(workers, maxPerFile, maxQueue, queries.toList(), repos.toList(), streams.toList())
+
+        val rawResult = withTimeoutOrNull(4000L) { deferred.await() } ?: "{}"
+        parseJsonConfig(rawResult)
     }
+
+    private fun parseJsonConfig(rawJsonString: String): RuntimeConfig {
+        return try {
+            val unescaped = if (rawJsonString.startsWith("\"") && rawJsonString.endsWith("\"")) {
+                JSONObject("{\"v\":$rawJsonString}").getString("v")
+            } else rawJsonString
+
+            val obj = JSONObject(unescaped)
+            val workers = obj.optInt("workers", 80).coerceIn(10, 150)
+            val maxPerFile = obj.optInt("maxPerFile", 200).coerceIn(30, 2000)
+            val maxQueue = obj.optInt("maxQueue", 6000).coerceIn(500, 25000)
+
+            fun readArr(key: String): List<String> {
+                val arr = obj.optJSONArray(key) ?: return emptyList()
+                return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
+            }
+
+            RuntimeConfig(
+                workers = workers,
+                maxPerFile = maxPerFile,
+                maxQueue = maxQueue,
+                queries = readArr("queries"),
+                repos = readArr("repos"),
+                streams = readArr("streams")
+            )
+        } catch (e: Exception) {
+            NetworkResolver.log("Ошибка разбора CONFIG в скрипте: ${e.message}")
+            RuntimeConfig(80, 200, 6000, emptyList(), emptyList(), emptyList())
+        }
+    }
+    private val ghWeb = "https://" + listOf("github", "com").joinToString(".")
+    private val ghApi = "https://" + listOf("api", "github", "com").joinToString(".")
+    private val ghRaw = "https://" + listOf("raw", "githubusercontent", "com").joinToString(".")
+    private val ghCdn = "https://" + listOf("gcore", "jsdelivr", "net").joinToString(".") + "/gh"
+    private val gistWeb = "https://" + listOf("gist", "github", "com").joinToString(".")
+    private val gitlabApi = "https://" + listOf("gitlab", "com").joinToString(".") + "/api/v4/projects"
+    private val linkRegex = Regex("""(vless|hysteria2|hy2|trojan)://[^\s"'<>]+""")
+
     fun startScan(targetSpeedMbps: Float, scope: CoroutineScope) {
         if (_isScanning.value) return
         scope.launch(Dispatchers.IO) {
             _isScanning.value = true
             _buckets.value = emptyList()
-            _statusText.value = "Чтение локального файла базы..."
+            _statusText.value = "Исполнение внешнего модуля поиска..."
 
-            val db = parseLocalDatabase()
-            NetworkResolver.log("Файл прочитан: ${db.streams.size} потоков, ${db.repos.size} репо, ${db.queries.size} запросов (${db.workers} воркеров)")
+            val scriptCode = getScriptText()
+            val cfg = evaluateScriptConfig(scriptCode)
+            NetworkResolver.log("Модуль [${getActiveScriptName()}]: ${cfg.streams.size} потоков, ${cfg.repos.size} репо, ${cfg.queries.size} запросов (${cfg.workers} воркеров)")
 
-            val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = db.maxQueue)
+            val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = cfg.maxQueue)
             val seenNodes = ConcurrentHashMap.newKeySet<String>()
             val foundNodes = ConcurrentHashMap<String, VpnNode>()
             val visitedUrls = ConcurrentHashMap.newKeySet<String>()
             val queuedCounter = AtomicInteger(0)
             val filesProcessed = AtomicInteger(0)
 
-            fun streamSubscriptionFile(url: String, label: String = "", limit: Int = db.maxPerFile) {
+            fun streamSubscriptionFile(url: String, label: String = "", limit: Int = cfg.maxPerFile) {
                 if (!visitedUrls.add(url)) return
                 var addedFromFile = 0
                 val success = NetworkResolver.streamLinesWithMirrors(url) { line ->
-                    if (addedFromFile >= limit || queuedCounter.get() >= db.maxQueue) return@streamLinesWithMirrors
+                    if (addedFromFile >= limit || queuedCounter.get() >= cfg.maxQueue) return@streamLinesWithMirrors
                     for (match in linkRegex.findAll(line)) {
                         if (addedFromFile >= limit) break
                         val cleanUri = match.value.replace("&amp;", "&").trim()
@@ -226,7 +251,7 @@ class SmartScoutEngine(private val context: Context) {
             }
 
             val testersJob = launch {
-                val workersList = List(db.workers) {
+                val workersList = List(cfg.workers) {
                     launch {
                         for (candidate in testQueue) {
                             val node = SpeedAndTunnelTester.testNodePerformance(candidate, targetSpeedMbps)
@@ -243,14 +268,14 @@ class SmartScoutEngine(private val context: Context) {
 
             val scoutJob = launch {
                 val discoveredRepos = ConcurrentHashMap.newKeySet<String>()
-                discoveredRepos.addAll(db.repos)
+                discoveredRepos.addAll(cfg.repos)
 
                 coroutineScope {
                     val streamsJob = async {
-                        db.streams.map { seedUrl -> async { streamSubscriptionFile(seedUrl) } }.awaitAll()
+                        cfg.streams.map { seedUrl -> async { streamSubscriptionFile(seedUrl) } }.awaitAll()
                     }
                     val ghSearchJob = async {
-                        db.queries.map { query ->
+                        cfg.queries.map { query ->
                             async {
                                 val html = NetworkResolver.fetchText("$ghWeb/search?q=$query&type=repositories&s=updated&o=desc")
                                 if (html != null) {
