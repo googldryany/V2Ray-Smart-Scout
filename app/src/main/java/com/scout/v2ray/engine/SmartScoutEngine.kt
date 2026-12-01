@@ -1,22 +1,25 @@
 package com.scout.v2ray.engine
 
 import android.content.Context
+import android.net.Uri
+import android.os.Environment
 import com.scout.v2ray.model.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class SmartScoutEngine(private val context: Context) {
-    private val prefs = context.getSharedPreferences("scout_custom_sources", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("scout_local_db_prefs", Context.MODE_PRIVATE)
 
     private val _buckets = MutableStateFlow<List<CountryBucket>>(emptyList())
     val buckets: StateFlow<List<CountryBucket>> = _buckets
 
-    private val _statusText = MutableStateFlow("Готов к глобальному поиску")
+    private val _statusText = MutableStateFlow("Готов к работе с локальной базой")
     val statusText: StateFlow<String> = _statusText
 
     private val _isScanning = MutableStateFlow(false)
@@ -26,91 +29,183 @@ class SmartScoutEngine(private val context: Context) {
     private val ghApi = "https://" + listOf("api", "github", "com").joinToString(".")
     private val ghRaw = "https://" + listOf("raw", "githubusercontent", "com").joinToString(".")
     private val ghCdn = "https://" + listOf("gcore", "jsdelivr", "net").joinToString(".") + "/gh"
-    private val fastlyCdn = "https://" + listOf("fastly", "jsdelivr", "net").joinToString(".") + "/gh"
     private val gistWeb = "https://" + listOf("gist", "github", "com").joinToString(".")
     private val gitlabApi = "https://" + listOf("gitlab", "com").joinToString(".") + "/api/v4/projects"
 
     private val linkRegex = Regex("""(vless|hysteria2|hy2|trojan)://[^\s"'<>]+""")
 
-    private val globalWorldStreams = listOf(
-        "$ghCdn/whoahaow/rjsxrd@main/github/v2ray/url",
-        "$ghCdn/whoahaow/rjsxrd@main/github/v2ray/bypass",
-        "$ghCdn/barry-far/V2ray-Configs@main/Sub1.txt",
-        "$ghCdn/barry-far/V2ray-Configs@main/Sub2.txt",
-        "$ghCdn/barry-far/V2ray-Configs@main/Sub3.txt",
-        "$ghCdn/barry-far/V2ray-Configs@main/Sub4.txt",
-        "$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/vless.txt",
-        "$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/hysteria2.txt",
-        "$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/trojan.txt",
-        "$ghCdn/Epodonios/v2ray-configs@main/Splitted-By-Protocol/vless.txt",
-        "$ghCdn/Epodonios/v2ray-configs@main/Splitted-By-Protocol/trojan.txt",
-        "$ghCdn/mahdibland/V2RayAggregator@master/sub/splitted/vless.txt",
-        "$ghCdn/mahdibland/V2RayAggregator@master/sub/splitted/trojan.txt",
-        "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/reality",
-        "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/hysteria2",
-        "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/vless",
-        "$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/trojan",
-        "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/reality",
-        "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/hysteria",
-        "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/vless",
-        "$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/trojan",
-        "$ghCdn/Surfboardv2ray/TGParse@main/splitted/reality",
-        "$ghCdn/Surfboardv2ray/TGParse@main/splitted/hysteria2",
-        "$ghCdn/Surfboardv2ray/TGParse@main/splitted/vless",
-        "$ghCdn/MrMohebi/xray-proxy-grabber-telegram@master/collected-proxies/row-url/all.txt",
-        "$ghCdn/ALIILAPRO/v2rayNG-Config@main/sub.txt",
-        "$ghCdn/peasoft/NoMoreWalls@master/list_raw.txt",
-        "$ghCdn/mfuu/v2ray@master/v2ray",
-        "$ghCdn/Pawdroid/Free-servers@main/sub",
-        "$ghCdn/freefq/free@master/v2",
-        "$ghCdn/aiboboxx/v2rayfree@main/v2",
-        "$ghCdn/ermaozi/get_subscribe@main/subscribe/v2ray.txt",
-        "$ghCdn/w1770946466/Auto_proxy@main/Long_term_subscription_num",
-        "$ghCdn/Leon406/SubCrawler@main/sub/share/vless",
-        "$ghCdn/Leon406/SubCrawler@main/sub/share/tr",
-        "$ghCdn/NiREvil/vless@main/sub/vless",
-        "$ghCdn/Kwinshadow/TelegramV2rayCollector@main/sublinks/mix.txt",
-        "$ghCdn/ZywChannel/free@main/sub",
-        "$ghCdn/vpei/Free-Node-Merge@main/o/node.txt",
-        "$ghCdn/hkaa0/permalink@main/proxy/V2ray",
-        "$fastlyCdn/coldwater-10/V2Ray-Config@main/Splitted-By-Protocol/vless.txt",
-        "$fastlyCdn/mahdibland/ShadowsocksAggregator@master/Eternity.txt"
-    )
+    private val initialTemplateDb = """
+        # ЛОКАЛЬНАЯ БАЗА ИСТОЧНИКОВ V2RAY SMART SCOUT
+        WORKERS=80
+        MAX_PER_FILE=250
+        MAX_QUEUE=12000
 
-    fun getCustomSourcesText(): String = prefs.getString("user_urls", "") ?: ""
+        QUERY=vless+reality+sub
+        QUERY=hysteria2+subscription
+        QUERY=v2ray+bypass+russia
+        QUERY=vless+workers+sub
+        QUERY=v2ray+free+nodes+2026
 
-    fun saveCustomSourcesText(rawText: String) {
-        val cleaned = rawText.lines()
-            .map { it.trim() }
-            .filter { it.startsWith("http://") || it.startsWith("https://") }
-            .distinct()
-            .joinToString("\n")
-        prefs.edit().putString("user_urls", cleaned).apply()
+        REPO=whoahaow/rjsxrd
+        REPO=barry-far/V2ray-Configs
+        REPO=Epodonios/v2ray-configs
+        REPO=yebekhe/TelegramV2rayCollector
+        REPO=soroushmirzaei/telegram-configs-collector
+        REPO=peasoft/NoMoreWalls
+        REPO=mfuu/v2ray
+        REPO=Leon406/SubCrawler
+        REPO=NiREvil/vless
+        REPO=Kwinshadow/TelegramV2rayCollector
+        REPO=vpei/Free-Node-Merge
+        REPO=ZywChannel/free
+
+        STREAM=$ghCdn/whoahaow/rjsxrd@main/github/v2ray/url
+        STREAM=$ghCdn/whoahaow/rjsxrd@main/github/v2ray/bypass
+        STREAM=$ghCdn/barry-far/V2ray-Configs@main/Sub1.txt
+        STREAM=$ghCdn/barry-far/V2ray-Configs@main/Sub2.txt
+        STREAM=$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/vless.txt
+        STREAM=$ghCdn/barry-far/V2ray-Configs@main/Splitted-By-Protocol/hysteria2.txt
+        STREAM=$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/reality
+        STREAM=$ghCdn/yebekhe/TelegramV2rayCollector@main/sub/normal/hysteria2
+        STREAM=$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/reality
+        STREAM=$ghCdn/soroushmirzaei/telegram-configs-collector@main/protocols/hysteria
+        STREAM=$ghCdn/Surfboardv2ray/TGParse@main/splitted/reality
+        STREAM=$ghCdn/Surfboardv2ray/TGParse@main/splitted/hysteria2
+        STREAM=$ghCdn/MrMohebi/xray-proxy-grabber-telegram@master/collected-proxies/row-url/all.txt
+        STREAM=$ghCdn/ALIILAPRO/v2rayNG-Config@main/sub.txt
+        STREAM=$ghCdn/peasoft/NoMoreWalls@master/list_raw.txt
+        STREAM=$ghCdn/mfuu/v2ray@master/v2ray
+        STREAM=$ghCdn/Pawdroid/Free-servers@main/sub
+        STREAM=$ghCdn/freefq/free@master/v2
+    """.trimIndent()
+    private fun resolvePublicDbFile(): File {
+        val docsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+        val appFolder = File(docsDir, "V2RaySmartScout")
+        return try {
+            if (!appFolder.exists()) appFolder.mkdirs()
+            val file = File(appFolder, "sources_db.txt")
+            if (!file.exists()) {
+                file.writeText(initialTemplateDb)
+            }
+            file
+        } catch (_: Exception) {
+            val fallbackFile = File(context.getExternalFilesDir(null) ?: context.filesDir, "sources_db.txt")
+            if (!fallbackFile.exists()) fallbackFile.writeText(initialTemplateDb)
+            fallbackFile
+        }
     }
 
-    private fun getCustomSourcesList(): List<String> =
-        getCustomSourcesText().lines().filter { it.isNotBlank() }
+    init {
+        resolvePublicDbFile()
+    }
+
+    fun getDatabasePath(): String {
+        val customUriStr = prefs.getString("external_db_uri", null)
+        return if (!customUriStr.isNullOrBlank()) {
+            "Выбранный файл: ${Uri.parse(customUriStr).lastPathSegment ?: customUriStr}"
+        } else {
+            resolvePublicDbFile().absolutePath
+        }
+    }
+
+    fun importExternalFileUri(uri: Uri): Boolean {
+        return try {
+            val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            if (!content.isNullOrBlank()) {
+                resolvePublicDbFile().writeText(content)
+                prefs.edit().putString("external_db_uri", uri.toString()).apply()
+                true
+            } else false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getLocalDatabaseText(): String {
+        val customUriStr = prefs.getString("external_db_uri", null)
+        if (!customUriStr.isNullOrBlank()) {
+            try {
+                val fresh = context.contentResolver.openInputStream(Uri.parse(customUriStr))?.bufferedReader()?.use { it.readText() }
+                if (!fresh.isNullOrBlank()) return fresh
+            } catch (_: Exception) {}
+        }
+        val f = resolvePublicDbFile()
+        return if (f.exists()) f.readText() else initialTemplateDb
+    }
+
+    fun saveLocalDatabaseText(rawText: String) {
+        prefs.edit().remove("external_db_uri").apply()
+        resolvePublicDbFile().writeText(rawText.trim())
+    }
+
+    private data class ParsedDatabase(
+        val workers: Int,
+        val maxPerFile: Int,
+        val maxQueue: Int,
+        val queries: List<String>,
+        val repos: List<String>,
+        val streams: List<String>
+    )
+
+    private fun parseLocalDatabase(): ParsedDatabase {
+        val localText = getLocalDatabaseText()
+        val lines = localText.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() && !it.startsWith("#") }
+
+        var workers = 80
+        var maxPerFile = 250
+        var maxQueue = 12000
+        val queries = linkedSetOf<String>()
+        val repos = linkedSetOf<String>()
+        val streams = linkedSetOf<String>()
+
+        for (line in lines) {
+            when {
+                line.startsWith("WORKERS=", true) ->
+                    workers = line.substringAfter("=").trim().toIntOrNull()?.coerceIn(10, 150) ?: workers
+                line.startsWith("MAX_PER_FILE=", true) ->
+                    maxPerFile = line.substringAfter("=").trim().toIntOrNull()?.coerceIn(50, 2000) ?: maxPerFile
+                line.startsWith("MAX_QUEUE=", true) ->
+                    maxQueue = line.substringAfter("=").trim().toIntOrNull()?.coerceIn(500, 30000) ?: maxQueue
+                line.startsWith("QUERY=", true) ->
+                    queries.add(line.substringAfter("=").trim())
+                line.startsWith("REPO=", true) ->
+                    repos.add(line.substringAfter("=").trim())
+                line.startsWith("STREAM=", true) ->
+                    streams.add(line.substringAfter("=").trim())
+                line.startsWith("http://") || line.startsWith("https://") ->
+                    streams.add(line)
+                line.contains("/") && !line.contains(" ") ->
+                    repos.add(line)
+            }
+        }
+        return ParsedDatabase(workers, maxPerFile, maxQueue, queries.toList(), repos.toList(), streams.toList())
+    }
     fun startScan(targetSpeedMbps: Float, scope: CoroutineScope) {
         if (_isScanning.value) return
         scope.launch(Dispatchers.IO) {
             _isScanning.value = true
             _buckets.value = emptyList()
-            _statusText.value = "Фаза 1: Мировой прочес по всем странам (65+ баз)..."
+            _statusText.value = "Чтение локального файла базы..."
 
-            val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = 12000)
+            val db = parseLocalDatabase()
+            NetworkResolver.log("Файл прочитан: ${db.streams.size} потоков, ${db.repos.size} репо, ${db.queries.size} запросов (${db.workers} воркеров)")
+
+            val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = db.maxQueue)
             val seenNodes = ConcurrentHashMap.newKeySet<String>()
             val foundNodes = ConcurrentHashMap<String, VpnNode>()
             val visitedUrls = ConcurrentHashMap.newKeySet<String>()
             val queuedCounter = AtomicInteger(0)
             val filesProcessed = AtomicInteger(0)
 
-            fun streamSubscriptionFile(url: String, label: String = "", maxPerFile: Int = 250) {
+            fun streamSubscriptionFile(url: String, label: String = "", limit: Int = db.maxPerFile) {
                 if (!visitedUrls.add(url)) return
                 var addedFromFile = 0
                 val success = NetworkResolver.streamLinesWithMirrors(url) { line ->
-                    if (addedFromFile >= maxPerFile || queuedCounter.get() >= 12000) return@streamLinesWithMirrors
+                    if (addedFromFile >= limit || queuedCounter.get() >= db.maxQueue) return@streamLinesWithMirrors
                     for (match in linkRegex.findAll(line)) {
-                        if (addedFromFile >= maxPerFile) break
+                        if (addedFromFile >= limit) break
                         val cleanUri = match.value.replace("&amp;", "&").trim()
                         val parsed = SpeedAndTunnelTester.parseAndFilterProtocol(cleanUri)
                         if (parsed != null && seenNodes.add("${parsed.host}:${parsed.port}")) {
@@ -131,7 +226,7 @@ class SmartScoutEngine(private val context: Context) {
             }
 
             val testersJob = launch {
-                val workers = List(80) {
+                val workersList = List(db.workers) {
                     launch {
                         for (candidate in testQueue) {
                             val node = SpeedAndTunnelTester.testNodePerformance(candidate, targetSpeedMbps)
@@ -143,32 +238,19 @@ class SmartScoutEngine(private val context: Context) {
                         }
                     }
                 }
-                workers.joinAll()
+                workersList.joinAll()
             }
 
             val scoutJob = launch {
-                val customUrls = getCustomSourcesList()
                 val discoveredRepos = ConcurrentHashMap.newKeySet<String>()
-                discoveredRepos.addAll(
-                    listOf(
-                        "whoahaow/rjsxrd", "barry-far/V2ray-Configs", "Epodonios/v2ray-configs",
-                        "yebekhe/TelegramV2rayCollector", "soroushmirzaei/telegram-configs-collector",
-                        "aviamastersgh/vpn-free-russia", "Edsel-Rahimi/Ariston", "cbusifabcap/daily_free_vpn",
-                        "peasoft/NoMoreWalls", "mfuu/v2ray", "Leon406/SubCrawler", "NiREvil/vless",
-                        "Kwinshadow/TelegramV2rayCollector", "vpei/Free-Node-Merge", "ZywChannel/free"
-                    )
-                )
+                discoveredRepos.addAll(db.repos)
 
                 coroutineScope {
-                    val customJob = async {
-                        customUrls.map { u -> async { streamSubscriptionFile(u, "СВОЙ", maxPerFile = 600) } }.awaitAll()
-                    }
-                    val worldJob = async {
-                        globalWorldStreams.map { seedUrl -> async { streamSubscriptionFile(seedUrl, maxPerFile = 250) } }.awaitAll()
+                    val streamsJob = async {
+                        db.streams.map { seedUrl -> async { streamSubscriptionFile(seedUrl) } }.awaitAll()
                     }
                     val ghSearchJob = async {
-                        val searchTopics = listOf("vless+reality+sub", "hysteria2+subscription", "v2ray+bypass+russia", "vless+workers+sub", "v2ray+free+nodes+2026", "vless+cdn+whitelist")
-                        searchTopics.map { query ->
+                        db.queries.map { query ->
                             async {
                                 val html = NetworkResolver.fetchText("$ghWeb/search?q=$query&type=repositories&s=updated&o=desc")
                                 if (html != null) {
@@ -179,7 +261,7 @@ class SmartScoutEngine(private val context: Context) {
                     }
                     val gistApiJob = async {
                         try {
-                            val gistsJson = NetworkResolver.fetchText("$ghApi/gists/public?per_page=60")
+                            val gistsJson = NetworkResolver.fetchText("$ghApi/gists/public?per_page=50")
                             if (gistsJson != null) {
                                 val arr = JSONArray(gistsJson)
                                 for (i in 0 until arr.length()) {
@@ -190,7 +272,7 @@ class SmartScoutEngine(private val context: Context) {
                                         val fname = fObj.optString("filename").lowercase()
                                         val rawUrl = fObj.optString("raw_url")
                                         if (rawUrl.isNotBlank() && (fname.contains("v2ray") || fname.contains("vless") || fname.contains("sub") || fname.contains("reality") || fname.contains("node"))) {
-                                            streamSubscriptionFile(rawUrl, "Gist", maxPerFile = 350)
+                                            streamSubscriptionFile(rawUrl, "Gist")
                                         }
                                     }
                                 }
@@ -198,17 +280,17 @@ class SmartScoutEngine(private val context: Context) {
                         } catch (_: Exception) {}
                         val gistHtml = NetworkResolver.fetchText("$gistWeb/search?q=vless+reality&s=updated")
                         if (gistHtml != null) {
-                            extractSubscriptionFileUrls(gistHtml).take(12).map { gistUrl ->
-                                async { streamSubscriptionFile(gistUrl, "GistWeb", maxPerFile = 250) }
+                            extractSubscriptionFileUrls(gistHtml).take(10).map { gistUrl ->
+                                async { streamSubscriptionFile(gistUrl, "GistWeb") }
                             }.awaitAll()
                         }
                     }
                     val gitlabJob = async {
                         try {
-                            val glJson = NetworkResolver.fetchText("$gitlabApi?search=v2ray&order_by=last_activity_at&per_page=12")
+                            val glJson = NetworkResolver.fetchText("$gitlabApi?search=v2ray&order_by=last_activity_at&per_page=10")
                             if (glJson != null) {
                                 val regexWeb = Regex(""""web_url":"(https://[^"]+)"""")
-                                regexWeb.findAll(glJson).take(10).forEach { m ->
+                                regexWeb.findAll(glJson).take(8).forEach { m ->
                                     val projectUrl = m.groupValues.drop(1).firstOrNull() ?: ""
                                     if (projectUrl.isNotBlank()) {
                                         streamSubscriptionFile("$projectUrl/-/raw/main/sub.txt", "GitLab")
@@ -218,13 +300,13 @@ class SmartScoutEngine(private val context: Context) {
                             }
                         } catch (_: Exception) {}
                     }
-                    awaitAll(customJob, worldJob, ghSearchJob, gistApiJob, gitlabJob)
+                    awaitAll(streamsJob, ghSearchJob, gistApiJob, gitlabJob)
                 }
 
-                NetworkResolver.log("Глобальная разведка нашла ${discoveredRepos.size} активных баз. Читаем README...")
+                NetworkResolver.log("Разведка нашла ${discoveredRepos.size} активных баз. Читаем README...")
 
                 coroutineScope {
-                    discoveredRepos.take(40).map { repo ->
+                    discoveredRepos.take(45).map { repo ->
                         async {
                             val readmeText = NetworkResolver.fetchText("$ghCdn/$repo@main/README.md")
                                 ?: NetworkResolver.fetchText("$ghCdn/$repo@master/README.md")
@@ -234,7 +316,7 @@ class SmartScoutEngine(private val context: Context) {
                                 val extractedSubs = extractSubscriptionFileUrls(readmeText)
                                 if (extractedSubs.isNotEmpty()) {
                                     extractedSubs.take(10).map { subUrl ->
-                                        async { streamSubscriptionFile(subUrl, maxPerFile = 220) }
+                                        async { streamSubscriptionFile(subUrl) }
                                     }.awaitAll()
                                 }
                             }
