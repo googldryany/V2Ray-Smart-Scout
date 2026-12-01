@@ -303,10 +303,10 @@ class SmartScoutEngine(private val context: Context) {
     }
 
     private fun extractRepoNamesFromHtml(html: String): List<String> {
-        val regex = Regex("""href="/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)"""")
-        val blacklist = setOf("features", "topics", "trending", "collections", "events", "sponsors", "login", "signup", "search", "settings", "about", "pricing", "orgs", "apps")
-        return regex.findAll(html)
-            .map { it.groupValues }
+     val regex = Regex("""href="/([a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+)"""")
+     val blacklist = setOf("features", "topics", "trending", "collections", "events", "sponsors", "login", "signup", "search", "settings", "about", "pricing", "orgs", "apps")
+     return regex.findAll(html)
+         .map { it.groupValues[1] }
             .filter { path ->
                 val owner = path.substringBefore("/").lowercase()
                 !blacklist.contains(owner) && !path.contains(".")
