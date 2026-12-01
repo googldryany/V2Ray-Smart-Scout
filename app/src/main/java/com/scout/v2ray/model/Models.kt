@@ -3,7 +3,7 @@ package com.scout.v2ray.model
 import java.util.Locale
 
 enum class RegionHealth {
-    WHITE_LIST_BS, // 🛡️ Режим БС / RU-Облако
+    WHITE_LIST_BS, // 🛡️ БС-ПРОБИВ (Белые облака / Работает при глушилках)
     EXCELLENT,     // 🟢 Свободный канал, минимальный джиттер
     MODERATE,      // 🟡 Средняя нагрузка
     DEGRADED,      // 🔴 Перегружен
@@ -15,17 +15,20 @@ data class VpnNode(
     val rawUri: String,
     val protocol: String,
     val host: String,
+    val resolvedIp: String,
     val port: Int,
     val sni: String,
     val countryCode: String,
     val countryName: String,
     val flag: String,
+    val ispName: String,
     val pingMs: Long,
     val jitterMs: Long,
     val loadPercent: Int,
     val estimatedMbps: Float,
     val isAiReady: Boolean,
     val isBypassBs: Boolean,
+    val isBlackoutVerified: Boolean,
     val isFallbackOnly: Boolean
 ) {
     val priorityScore: Float
@@ -33,6 +36,7 @@ data class VpnNode(
                 (pingMs * 0.7f) -
                 (jitterMs * 1.5f) -
                 (loadPercent * 0.4f) +
+                (if (isBlackoutVerified) 120f else 0f) +
                 (if (isAiReady) 35f else 0f) +
                 (if (protocol.contains("REALITY")) 30f else 10f)
 }
