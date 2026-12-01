@@ -3,11 +3,11 @@ package com.scout.v2ray.model
 import java.util.Locale
 
 enum class RegionHealth {
-    WHITE_LIST_BS, // 🛡️ Режим БС (Белые списки / SNI РФ / CDN-мосты)
-    EXCELLENT,     // 🟢 Свободный канал, минимальный джиттер, ИИ-Ready
+    WHITE_LIST_BS, // 🛡️ Режим БС / RU-Облако
+    EXCELLENT,     // 🟢 Свободный канал, минимальный джиттер
     MODERATE,      // 🟡 Средняя нагрузка
     DEGRADED,      // 🔴 Перегружен
-    FALLBACK       // 🆘 Резерв связи (последняя инстанция)
+    FALLBACK       // 🆘 Резерв связи
 }
 
 data class VpnNode(
@@ -51,14 +51,10 @@ data class CountryBucket(
 object GeoWhitelist {
     data class CountryMeta(val code: String, val name: String, val flag: String)
 
-    // Исключаем только страны с жесткой цензурой внутри самого сервера
-    private val BLOCKED_EXIT_COUNTRIES = setOf("RU", "CN", "IR", "KP", "TM", "BY")
-
     fun resolveMeta(rawCode: String): CountryMeta? {
         val code = rawCode.uppercase(Locale.ROOT).trim()
-        if (code.length != 2 || BLOCKED_EXIT_COUNTRIES.contains(code)) return null
+        if (code.length != 2) return null
 
-        // Автоматически генерируем эмодзи-флаг и русское название для ЛЮБОЙ страны мира
         val firstChar = Character.codePointAt(code, 0) - 0x41 + 0x1F1E6
         val secondChar = Character.codePointAt(code, 1) - 0x41 + 0x1F1E6
         val flagEmoji = String(Character.toChars(firstChar)) + String(Character.toChars(secondChar))
