@@ -208,7 +208,7 @@ function buildSearchUrls() {
                 List(cfg.workers) {
                     launch {
                         for (cand in testQueue) {
-                            val node = SpeedAndTunnelTester.testNodePerformance(cand, targetSpeedMbps) { evaluateNodeRules(it) }
+                            val node = SpeedAndTunnelTester.testNodePerformance(cand, targetSpeedMbps, isBlackoutMode = false) { evaluateNodeRules(it) }
                             if (node != null) {
                                 foundNodes["${node.host}:${node.port}"] = node
                                 updateBucketsLive(foundNodes.values.toList(), isFinal = false)
