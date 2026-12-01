@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -29,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -93,52 +95,78 @@ fun ScoutMainScreen(
 
     var targetSpeed by remember { mutableFloatStateOf(95f) }
     var showLogs by remember { mutableStateOf(true) }
-    var showCustomDialog by remember { mutableStateOf(false) }
-    var customInputText by remember { mutableStateOf(engine.getCustomSourcesText()) }
+    var showDbDialog by remember { mutableStateOf(false) }
+    var dbInputText by remember { mutableStateOf(engine.getLocalDatabaseText()) }
+    var currentDbPath by remember { mutableStateOf(engine.getDatabasePath()) }
 
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    if (showCustomDialog) {
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
+            if (engine.importExternalFileUri(uri)) {
+                dbInputText = engine.getLocalDatabaseText()
+                currentDbPath = engine.getDatabasePath()
+                Toast.makeText(context, "Файл базы успешно подключен!", Toast.LENGTH_LONG).show()
+            } else {
+                Toast.makeText(context, "Не удалось прочитать выбранный файл", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    if (showDbDialog) {
         AlertDialog(
-            onDismissRequest = { showCustomDialog = false },
-            title = { Text("Мои источники и подписки", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            onDismissRequest = { showDbDialog = false },
+            title = { Text("Локальная база источников", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
                     Text(
-                        "Вставьте ссылки на свои подписки, ботов или зеркала (по одной на строку). Они будут проверяться первыми:",
-                        fontSize = 12.sp,
-                        color = Color.LightGray
+                        "Путь файла:\n$currentDbPath",
+                        fontSize = 11.sp,
+                        color = Color(0xFF81C784)
                     )
                     Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { filePickerLauncher.launch(arrayOf("text/plain", "*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Выбрать другой .txt файл с телефона", fontSize = 12.sp)
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = customInputText,
-                        onValueChange = { customInputText = it },
+                        value = dbInputText,
+                        onValueChange = { dbInputText = it },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(160.dp),
-                        placeholder = { Text("https://...\nhttps://...", fontSize = 12.sp) }
+                            .height(210.dp),
+                        textStyle = TextStyle(fontSize = 11.sp, fontFamily = FontFamily.Monospace)
                     )
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    engine.saveCustomSourcesText(customInputText)
-                    customInputText = engine.getCustomSourcesText()
-                    showCustomDialog = false
-                    Toast.makeText(context, "Источники сохранены", Toast.LENGTH_SHORT).show()
+                    engine.saveLocalDatabaseText(dbInputText)
+                    currentDbPath = engine.getDatabasePath()
+                    showDbDialog = false
+                    Toast.makeText(context, "Сохранено в файл на телефоне", Toast.LENGTH_SHORT).show()
                 }) {
                     Text("Сохранить")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCustomDialog = false }) {
-                    Text("Отмена")
+                TextButton(onClick = { showDbDialog = false }) {
+                    Text("Закрыть")
                 }
             }
         )
     }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -149,10 +177,14 @@ fun ScoutMainScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showCustomDialog = true }) {
+                    IconButton(onClick = {
+                        dbInputText = engine.getLocalDatabaseText()
+                        currentDbPath = engine.getDatabasePath()
+                        showDbDialog = true
+                    }) {
                         Icon(
-                            Icons.Default.AddLink,
-                            contentDescription = "Мои источники",
+                            Icons.Default.FolderOpen,
+                            contentDescription = "Локальная база",
                             tint = Color(0xFF64B5F6)
                         )
                     }
@@ -207,7 +239,7 @@ fun ScoutMainScreen(
                     Button(
                         onClick = {
                             NetworkResolver.clearLogs()
-                            NetworkResolver.log("Запуск мировой Pro-разведки (порог ${targetSpeed.toInt()} Мбит/с)...")
+                            NetworkResolver.log("Запуск разведки по локальной базе (порог ${targetSpeed.toInt()} Мбит/с)...")
                             onStartBackgroundScan(targetSpeed)
                         },
                         enabled = !isScanning,
