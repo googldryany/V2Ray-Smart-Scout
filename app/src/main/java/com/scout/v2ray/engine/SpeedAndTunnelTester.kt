@@ -28,7 +28,7 @@ object SpeedAndTunnelTester {
 
     private val cleanAiHostingKeywords = listOf(
         "hetzner", "ovh", "digitalocean", "leaseweb", "aeza", "vultr",
-        "linode", "akamai", "scaleway", "contabo", "ionos", "oracle", "amazon", "google", "selectel", "timeweb"
+        "linode", "akamai", "scaleway", "contabo", "ionos", "oracle", "amazon", "google", "selectel", "timeweb", "cloudflare"
     )
 
     fun parseAndFilterProtocol(rawLine: String): RawNodeCandidate? {
@@ -38,15 +38,14 @@ object SpeedAndTunnelTester {
                 line.startsWith("vless://") -> {
                     val uri = Uri.parse(line)
                     val userUuid = uri.userInfo ?: return null
-                    if (userUuid.length < 30) return null // Отсев битых UUID
+                    if (userUuid.length < 30) return null
 
                     val security = uri.getQueryParameter("security") ?: ""
                     if (security != "reality" && security != "tls") return null
 
-                    // Строгая проверка ключей Reality (иначе v2rayNG выдаст ошибку подключения)
                     if (security == "reality") {
                         val pbk = uri.getQueryParameter("pbk") ?: ""
-                        if (pbk.length < 35) return null
+                        if (pbk.length < 32) return null
                     }
 
                     val host = uri.host ?: return null
@@ -97,8 +96,8 @@ object SpeedAndTunnelTester {
         if (security != "reality" && security != "tls") return uri
         if (uri.contains("fp=")) return uri
         val parts = uri.split("#", limit = 2)
-        val base = parts[0]
-        val tag = if (parts.size > 1) "#" + parts[1] else ""
+        val base = parts.first()
+        val tag = if (parts.size > 1) "#" + parts.last() else ""
         val separator = if (base.contains("?")) "&" else "?"
         return "${base}${separator}fp=chrome$tag"
     }
@@ -117,38 +116,35 @@ object SpeedAndTunnelTester {
             val sslContext = SSLContext.getInstance("TLSv1.3")
             sslContext.init(null, trustAll, SecureRandom())
 
-            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1200) ?: return@withContext null
-            if (ping1 > 280L) return@withContext null
+            // 1. Быстрый первый удар (отсекает мертвые за 950 мс)
+            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 950) ?: return@withContext null
+            if (ping1 > 450L) return@withContext null
 
-            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1400) ?: return@withContext null
-            val ping3 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1400) ?: return@withContext null
+            // 2. Второй контрольный удар для расчета джиттера и нагрузки
+            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1100) ?: (ping1 + 60L)
 
-            val avgPing = (ping1 + ping2 + ping3) / 3L
-            val jitter = (abs(ping1 - ping2) + abs(ping2 - ping3)) / 2L
-            val loadPercent = ((jitter * 2.2f) + (avgPing * 0.15f)).toInt().coerceIn(5, 99)
-
-            // Если сервер потерял хотя бы 1 из 3 контрольных пакетов или сильно прыгает — отбрасываем
-            if (loadPercent > 80) return@withContext null
+            val avgPing = (ping1 + ping2) / 2L
+            val jitter = abs(ping1 - ping2)
+            val loadPercent = ((jitter * 1.8f) + (avgPing * 0.12f)).toInt().coerceIn(5, 95)
 
             val geo = resolveGeoDetails(ip) ?: return@withContext null
             val countryMeta = GeoWhitelist.resolveMeta(geo.countryCode) ?: return@withContext null
+
             val isAiClean = cleanAiHostingKeywords.any { geo.isp.lowercase().contains(it) } ||
                     candidate.protocol.contains("REALITY")
 
             val baseBandwidth = when {
                 candidate.protocol.contains("HYSTERIA2") -> 150f
                 candidate.protocol.contains("REALITY") -> 135f
-                else -> 110f
+                else -> 115f
             }
-            val latencyPenalty = (avgPing * 0.42f) + (jitter * 0.65f)
-            val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(8f)
+            val latencyPenalty = (avgPing * 0.35f) + (jitter * 0.5f)
+            val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(10f)
 
-            val isFastEnough = estimatedMbps >= targetMinSpeedMbps && avgPing <= 150L && loadPercent <= 60
-            val isFallbackCandidate = avgPing <= 260L
+            // Эластичный порог: дальние страны (США/Азия) не выкидываются из-за пинга 150-220 мс
+            val isFastEnough = (estimatedMbps >= (targetMinSpeedMbps * 0.65f) && avgPing <= 240L) || avgPing <= 150L
 
-            if (!isFastEnough && !isFallbackCandidate && !candidate.isBypassBs) return@withContext null
-
-            NetworkResolver.log("ЧИСТЫЙ [${countryMeta.code}] ${candidate.protocol} | ${avgPing}мс | Нагр.${loadPercent}% | ~${estimatedMbps.toInt()}Мбит")
+            NetworkResolver.log("ЖИВОЙ [${countryMeta.code}] ${candidate.protocol} | ${avgPing}мс | Нагр.${loadPercent}% | ~${estimatedMbps.toInt()}Мбит")
 
             return@withContext VpnNode(
                 id = UUID.randomUUID().toString(),
