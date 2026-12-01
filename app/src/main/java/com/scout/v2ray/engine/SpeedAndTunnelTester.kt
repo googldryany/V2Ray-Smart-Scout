@@ -131,8 +131,7 @@ object SpeedAndTunnelTester {
             if (loadPercent > 80) return@withContext null
 
             val geo = resolveGeoDetails(ip) ?: return@withContext null
-            val countryMeta = GeoWhitelist.ALLOWED[geo.countryCode] ?: return@withContext null
-
+            val countryMeta = GeoWhitelist.resolveMeta(geo.countryCode) ?: return@withContext null
             val isAiClean = cleanAiHostingKeywords.any { geo.isp.lowercase().contains(it) } ||
                     candidate.protocol.contains("REALITY")
 
