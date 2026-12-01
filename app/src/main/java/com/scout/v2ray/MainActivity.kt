@@ -95,73 +95,87 @@ fun ScoutMainScreen(
 
     var targetSpeed by remember { mutableFloatStateOf(95f) }
     var showLogs by remember { mutableStateOf(true) }
-    var showDbDialog by remember { mutableStateOf(false) }
-    var dbInputText by remember { mutableStateOf(engine.getLocalDatabaseText()) }
-    var currentDbPath by remember { mutableStateOf(engine.getDatabasePath()) }
+    var showScriptDialog by remember { mutableStateOf(false) }
+    var scriptInputText by remember { mutableStateOf(engine.getScriptText()) }
+    var activeScriptLabel by remember { mutableStateOf(engine.getActiveScriptName()) }
 
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    val filePickerLauncher = rememberLauncherForActivityResult(
+    val openScriptLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             try {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Exception) {}
-            if (engine.importExternalFileUri(uri)) {
-                dbInputText = engine.getLocalDatabaseText()
-                currentDbPath = engine.getDatabasePath()
-                Toast.makeText(context, "Файл базы успешно подключен!", Toast.LENGTH_LONG).show()
+            } catch (_: Throwable) {}
+            if (engine.bindExternalScriptUri(uri)) {
+                scriptInputText = engine.getScriptText()
+                activeScriptLabel = engine.getActiveScriptName()
+                Toast.makeText(context, "Внешний модуль подключен!", Toast.LENGTH_SHORT).show()
             } else {
-                Toast.makeText(context, "Не удалось прочитать выбранный файл", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Ошибка чтения файла", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    if (showDbDialog) {
+    val exportScriptLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/plain")
+    ) { uri ->
+        if (uri != null && engine.exportScriptToUri(uri)) {
+            Toast.makeText(context, "Шаблон сохранен на телефон!", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    if (showScriptDialog) {
         AlertDialog(
-            onDismissRequest = { showDbDialog = false },
-            title = { Text("Локальная база источников", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            onDismissRequest = { showScriptDialog = false },
+            title = { Text("Модуль поиска (JS / Источники)", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
                     Text(
-                        "Путь файла:\n$currentDbPath",
+                        "Активен: $activeScriptLabel",
                         fontSize = 11.sp,
                         color = Color(0xFF81C784)
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { filePickerLauncher.launch(arrayOf("text/plain", "*/*")) },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Выбрать другой .txt файл с телефона", fontSize = 12.sp)
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { exportScriptLauncher.launch("scout_script.js") },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Выгрузить файл", fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = { openScriptLauncher.launch(arrayOf("*/*")) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Загрузить файл", fontSize = 11.sp)
+                        }
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
-                        value = dbInputText,
-                        onValueChange = { dbInputText = it },
+                        value = scriptInputText,
+                        onValueChange = { scriptInputText = it },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(210.dp),
-                        textStyle = TextStyle(fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                        textStyle = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                     )
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    engine.saveLocalDatabaseText(dbInputText)
-                    currentDbPath = engine.getDatabasePath()
-                    showDbDialog = false
-                    Toast.makeText(context, "Сохранено в файл на телефоне", Toast.LENGTH_SHORT).show()
+                    engine.saveScriptText(scriptInputText)
+                    activeScriptLabel = engine.getActiveScriptName()
+                    showScriptDialog = false
+                    Toast.makeText(context, "Скрипт применен!", Toast.LENGTH_SHORT).show()
                 }) {
-                    Text("Сохранить")
+                    Text("Применить")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDbDialog = false }) {
+                TextButton(onClick = { showScriptDialog = false }) {
                     Text("Закрыть")
                 }
             }
@@ -178,13 +192,13 @@ fun ScoutMainScreen(
                 },
                 actions = {
                     IconButton(onClick = {
-                        dbInputText = engine.getLocalDatabaseText()
-                        currentDbPath = engine.getDatabasePath()
-                        showDbDialog = true
+                        scriptInputText = engine.getScriptText()
+                        activeScriptLabel = engine.getActiveScriptName()
+                        showScriptDialog = true
                     }) {
                         Icon(
-                            Icons.Default.FolderOpen,
-                            contentDescription = "Локальная база",
+                            Icons.Default.Code,
+                            contentDescription = "Модуль поиска",
                             tint = Color(0xFF64B5F6)
                         )
                     }
@@ -239,7 +253,7 @@ fun ScoutMainScreen(
                     Button(
                         onClick = {
                             NetworkResolver.clearLogs()
-                            NetworkResolver.log("Запуск разведки по локальной базе (порог ${targetSpeed.toInt()} Мбит/с)...")
+                            NetworkResolver.log("Запуск модульной разведки (порог ${targetSpeed.toInt()} Мбит/с)...")
                             onStartBackgroundScan(targetSpeed)
                         },
                         enabled = !isScanning,
