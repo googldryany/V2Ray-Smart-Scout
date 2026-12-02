@@ -98,17 +98,13 @@ object SpeedAndTunnelTester {
             val sslContext = SSLContext.getInstance("TLSv1.3")
             sslContext.init(null, trustAll, SecureRandom())
 
-            val timeoutFirst = if (isBlackoutMode) 1100 else 1350
-            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, timeoutFirst) ?: return@withContext null
-            if (ping1 > 650L) return@withContext null
-
-            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1400) ?: (ping1 + 40L)
+            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1250) ?: return@withContext null
+            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1350) ?: return@withContext null
 
             val avgPing = (ping1 + ping2) / 2L
             val jitter = abs(ping1 - ping2)
-            val loadPercent = ((jitter * 1.5f) + (avgPing * 0.10f)).toInt().coerceIn(5, 95)
+            val loadPercent = ((jitter * 1.6f) + (avgPing * 0.11f)).toInt().coerceIn(5, 98)
 
-            // В режиме глушилки (isBlackoutMode) внешние GeoIP-сервисы могут не отвечать — ставим локальный тег
             val geo = resolveGeoDetails(ip, isBlackoutMode)
                 ?: if (isBlackoutMode) GeoDetails("LOCAL", "Blackout-Verified-Relay") else return@withContext null
 
@@ -120,8 +116,8 @@ object SpeedAndTunnelTester {
                 candidate.protocol.contains("REALITY") -> 135f
                 else -> 115f
             }
-            val latencyPenalty = (avgPing * 0.30f) + (jitter * 0.45f)
-            val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(12f)
+            val latencyPenalty = (avgPing * 0.25f) + (jitter * 0.45f)
+            val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(5f)
 
             val decision = ruleEvaluator(
                 NodeDecisionInput(
@@ -144,8 +140,13 @@ object SpeedAndTunnelTester {
 
             if (!decision.accept) return@withContext null
 
-            val bsTag = if (decision.isBypassBs) " [БС-ПРОБИВ]" else ""
-            NetworkResolver.log("ЖИВОЙ [${countryMeta.code}]$bsTag ${candidate.protocol} | $ip | ${avgPing}мс | ${geo.isp.take(18)}")
+            val isSlowReserve = avgPing > 280L || loadPercent > 75 || estimatedMbps < 22f
+            val tag = when {
+                decision.isBypassBs -> " [БС-ПРОБИВ]"
+                isSlowReserve -> " [ЗАПАС/МЕДЛ.]"
+                else -> ""
+            }
+            NetworkResolver.log("ЖИВОЙ [${countryMeta.code}]$tag ${candidate.protocol} | $ip | ${avgPing}мс | ~${estimatedMbps.toInt()}Мбит")
 
             return@withContext VpnNode(
                 id = UUID.randomUUID().toString(),
@@ -166,13 +167,12 @@ object SpeedAndTunnelTester {
                 isAiReady = decision.isAiReady,
                 isBypassBs = decision.isBypassBs,
                 isBlackoutVerified = isBlackoutMode && decision.isBypassBs,
-                isFallbackOnly = decision.isFallbackOnly
+                isFallbackOnly = isSlowReserve || decision.isFallbackOnly
             )
         } catch (_: Exception) {
             return@withContext null
         }
     }
-
     private fun measureSingleTlsHandshake(sslContext: SSLContext, ip: String, port: Int, timeoutMs: Int): Long? {
         return try {
             val start = System.nanoTime()
