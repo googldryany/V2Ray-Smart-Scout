@@ -18,7 +18,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class SmartScoutEngine(private val context: Context) {
-    private val prefs = context.getSharedPreferences("scout_modular_v6", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("scout_modular_v7", Context.MODE_PRIVATE)
     private val internalScriptFile = File(context.filesDir, "scout_script.js")
     private val offlineCacheFile = File(context.filesDir, "offline_candidates_cache.txt")
 
@@ -33,9 +33,9 @@ class SmartScoutEngine(private val context: Context) {
 
     val defaultScriptTemplate = """
 var CONFIG = {
-    workers: 28,
-    maxPerFile: 350,
-    maxQueue: 9000,
+    workers: 30,
+    maxPerFile: 400,
+    maxQueue: 12000,
     whitePrefixesByCountry: {
         "RU": [
             "188.225.", "5.35.", "85.193.", "176.57.", "91.210.", "72.56.", "147.45.", "109.73.",
@@ -51,30 +51,41 @@ var CONFIG = {
     },
     blockedExitCountries: ["CN", "IR", "KP", "TM", "BY"],
     queries: [
-        "vless+reality+sub",
-        "hysteria2+subscription",
-        "v2ray+bypass+russia",
-        "vless+yandex+reality",
-        "vless+whitelist+ru",
-        "v2ray+free+nodes+2026"
+        "vless+reality+sub", "hysteria2+subscription", "v2ray+bypass+russia",
+        "vless+yandex+reality", "vless+whitelist+ru", "vless+ru+relay",
+        "vless+selectel", "vless+timeweb", "vless+workers+sub",
+        "v2ray+free+nodes+2026", "xray+reality+configs", "trojan+vless+sub"
     ],
     repos: [
-        "whoahaow/rjsxrd",
-        "0xRadikal/Free-v2ray-Configs",
-        "peasoft/NoMoreWalls",
-        "Leon406/SubCrawler",
-        "NiREvil/vless",
-        "Kwinshadow/TelegramV2rayCollector",
-        "ZywChannel/free",
-        "mfuu/v2ray",
-        "RKPchannel/RKP_bypass_configs",
-        "Andrejewild/bypass-whitelist",
-        "indelingDanil/MyAppVPN-sub",
-        "happ-tmn/happ-tmn-sub",
-        "Edsel-Rahimi/Ariston",
-        "cbusifabcap/daily_free_vpn"
+        "whoahaow/rjsxrd", "0xRadikal/Free-v2ray-Configs", "peasoft/NoMoreWalls",
+        "Leon406/SubCrawler", "NiREvil/vless", "Kwinshadow/TelegramV2rayCollector",
+        "ZywChannel/free", "mfuu/v2ray", "RKPchannel/RKP_bypass_configs",
+        "Andrejewild/bypass-whitelist", "indelingDanil/MyAppVPN-sub",
+        "happ-tmn/happ-tmn-sub", "Edsel-Rahimi/Ariston", "cbusifabcap/daily_free_vpn",
+        "barry-far/V2ray-Configs", "Epodonios/v2ray-configs",
+        "yebekhe/TelegramV2rayCollector", "soroushmirzaei/telegram-configs-collector",
+        "Surfboardv2ray/TGParse", "MrMohebi/xray-proxy-grabber-telegram",
+        "ALIILAPRO/v2rayNG-Config", "Pawdroid/Free-servers", "freefq/free",
+        "ermaozi/get_subscribe", "aiboboxx/v2rayfree", "w1770946466/Auto_proxy",
+        "vpei/Free-Node-Merge", "hkaa0/permalink", "coldwater-10/V2Ray-Config",
+        "mahdibland/V2RayAggregator", "mahdibland/ShadowsocksAggregator"
     ],
     streams: [
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
+        "https://jsdelivr.net",
         "https://jsdelivr.net",
         "https://jsdelivr.net",
         "https://jsdelivr.net",
@@ -192,9 +203,9 @@ function buildSearchUrls() {
             } catch (_: Exception) { emptyList() }
 
             RuntimeConfig(
-                obj.optInt("workers", 28).coerceIn(8, 120),
-                obj.optInt("maxPerFile", 350).coerceIn(20, 2000),
-                obj.optInt("maxQueue", 9000).coerceIn(500, 25000),
+                obj.optInt("workers", 30).coerceIn(8, 120),
+                obj.optInt("maxPerFile", 400).coerceIn(20, 2000),
+                obj.optInt("maxQueue", 12000).coerceIn(500, 25000),
                 readArr(prefMap, regionCode),
                 readArr(ispMap, regionCode),
                 readArr(obj, "blockedExitCountries").map { it.uppercase() }.toSet(),
@@ -203,7 +214,7 @@ function buildSearchUrls() {
                 searchList
             )
         } catch (_: Exception) {
-            RuntimeConfig(28, 350, 9000, emptyList(), emptyList(), setOf("CN", "IR", "KP", "TM", "BY"), emptyList(), emptyList(), emptyList())
+            RuntimeConfig(30, 400, 12000, emptyList(), emptyList(), setOf("CN", "IR", "KP", "TM", "BY"), emptyList(), emptyList(), emptyList())
         }
     }
 
@@ -269,7 +280,7 @@ function buildSearchUrls() {
                     val cleanUri = m.value.replace("&amp;", "&").trim()
                     val parsed = SpeedAndTunnelTester.parseAndFilterProtocol(cleanUri)
                     if (parsed != null && seenNodes.add("${parsed.host}:${parsed.port}")) {
-                        if (saveToCache && newCacheUris.size < 5000) newCacheUris.add(cleanUri)
+                        if (saveToCache && newCacheUris.size < 6000) newCacheUris.add(cleanUri)
                         if (testQueue.trySend(parsed).isSuccess) {
                             queuedCounter.incrementAndGet()
                             addedAny = true
@@ -301,7 +312,7 @@ function buildSearchUrls() {
                             }
                             if (node != null) {
                                 foundNodes["${node.host}:${node.port}"] = node
-                                updateBucketsLive(foundNodes.values.toList(), isFinal = false, isBlackout = isBlackout)
+                                updateBucketsLive(foundNodes.values.toList(), isBlackout = isBlackout)
                                 val bsCount = foundNodes.values.count { it.isBypassBs }
                                 _statusText.value = "[$regionCode] БС-пробив: $bsCount | Всего: ${foundNodes.size}..."
                             }
@@ -345,7 +356,7 @@ function buildSearchUrls() {
                 val ghCdn = "https://" + listOf("gcore", "jsdelivr", "net").joinToString(".") + "/gh"
                 val ghRaw = "https://" + listOf("raw", "githubusercontent", "com").joinToString(".")
                 coroutineScope {
-                    repos.take(45).map { repo ->
+                    repos.take(50).map { repo ->
                         async {
                             val rawUrl = "$ghRaw/$repo/main/README.md"
                             val yandexReadme = "https://yandex.ru" + URLEncoder.encode(rawUrl, "UTF-8")
@@ -374,7 +385,7 @@ function buildSearchUrls() {
                 } catch (_: Throwable) {}
             }
 
-            updateBucketsLive(foundNodes.values.toList(), isFinal = true, isBlackout = isBlackout)
+            updateBucketsLive(foundNodes.values.toList(), isBlackout = isBlackout)
             val bsTotal = foundNodes.values.count { it.isBypassBs }
             _statusText.value = if (foundNodes.isEmpty()) {
                 "[$regionCode] Потоков: ${filesProcessed.get()}. Живых туннелей не найдено."
@@ -399,10 +410,11 @@ function buildSearchUrls() {
             .filter { !blacklist.contains(it.substringBefore("/").lowercase()) && !it.contains(".") }.distinct().toList()
     }
 
-    private fun updateBucketsLive(nodes: List<VpnNode>, isFinal: Boolean, isBlackout: Boolean) {
+    private fun updateBucketsLive(nodes: List<VpnNode>, isBlackout: Boolean) {
         val result = mutableListOf<CountryBucket>()
 
-        val bsNodes = nodes.filter { it.isBypassBs }.sortedByDescending { it.priorityScore }
+        val bsNodes = nodes.filter { it.isBypassBs }
+            .sortedWith(compareBy({ it.isFallbackOnly }, { it.pingMs }, { -it.priorityScore }))
         if (bsNodes.isNotEmpty()) {
             val title = if (isBlackout) {
                 "БС-ПРОБИВ (Проверено вживую через глушилку!)"
@@ -423,22 +435,37 @@ function buildSearchUrls() {
             )
         }
 
-        val normalNodes = nodes.filter { !it.isBypassBs && !it.isFallbackOnly }
-        val countryBuckets = normalNodes.groupBy { it.countryCode }.mapNotNull { (code, list) ->
+        val fastNormalNodes = nodes.filter { !it.isBypassBs && !it.isFallbackOnly }
+        val countryBuckets = fastNormalNodes.groupBy { it.countryCode }.mapNotNull { (code, list) ->
             val f = list.firstOrNull() ?: return@mapNotNull null
-            val s = list.sortedByDescending { it.priorityScore }
+            val s = list.sortedWith(compareBy({ it.pingMs }, { -it.priorityScore }))
             val minP = s.minOf { it.pingMs }
             val avgL = s.map { it.loadPercent }.average().toInt()
-            val h = when { s.size >= 3 && minP < 115L && avgL <= 45 -> RegionHealth.EXCELLENT; s.size >= 1 && minP < 175L -> RegionHealth.MODERATE; else -> RegionHealth.DEGRADED }
+            val h = when {
+                s.size >= 3 && minP < 115L && avgL <= 45 -> RegionHealth.EXCELLENT
+                else -> RegionHealth.MODERATE
+            }
             CountryBucket(code, f.countryName, f.flag, s, h, minP, s.maxOf { it.estimatedMbps }, avgL)
         }.sortedWith(compareBy({ it.health.ordinal }, { it.minPing }))
         result.addAll(countryBuckets)
 
-        val fallback = nodes.filter { it.isFallbackOnly }
-        if (countryBuckets.isEmpty() || (isFinal && normalNodes.size < 3)) {
-            val pool = (normalNodes + fallback).distinctBy { it.host + it.port }.sortedBy { it.pingMs }.take(30)
-            if (pool.isNotEmpty()) result.add(CountryBucket("SOS", "Резерв связи (Для обычной сети)", "🆘", pool, RegionHealth.FALLBACK, pool.minOf { it.pingMs }, pool.maxOf { it.estimatedMbps }, pool.map { it.loadPercent }.average().toInt()))
+        val slowReserveNodes = nodes.filter { !it.isBypassBs && it.isFallbackOnly }
+            .sortedBy { it.pingMs }
+        if (slowReserveNodes.isNotEmpty()) {
+            result.add(
+                CountryBucket(
+                    countryCode = "SLOW_RESERVE",
+                    countryName = "Перегруженные / Медленные (В запас на будущее)",
+                    flag = "🔴",
+                    nodes = slowReserveNodes,
+                    health = RegionHealth.DEGRADED,
+                    minPing = slowReserveNodes.minOf { it.pingMs },
+                    maxSpeedMbps = slowReserveNodes.maxOf { it.estimatedMbps },
+                    avgLoadPercent = slowReserveNodes.map { it.loadPercent }.average().toInt()
+                )
+            )
         }
+
         _buckets.value = result
     }
 }
