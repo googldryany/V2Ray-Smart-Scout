@@ -354,7 +354,7 @@ fun CountryAccordionCard(
     onCopyCountryAll: (List<VpnNode>) -> Unit
 ) {
     var expanded by remember {
-        mutableStateOf(bucket.health == RegionHealth.WHITE_LIST_BS || bucket.health == RegionHealth.FALLBACK)
+        mutableStateOf(bucket.health == RegionHealth.WHITE_LIST_BS)
     }
 
     val indicatorColor = when (bucket.health) {
