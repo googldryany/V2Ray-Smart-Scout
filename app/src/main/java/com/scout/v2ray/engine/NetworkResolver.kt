@@ -7,6 +7,7 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,23 +52,34 @@ object NetworkResolver {
                 val file = parts.drop(3).first()
                 mirrors.add("https://jsdelivr.net")
                 mirrors.add("https://jsdelivr.net")
-                mirrors.add("https://jsdelivr.net")
             }
+            // Белый шлюз Яндекса: пробивает региональные БС-глушилки, когда заблокированы все зарубежные IP
+            try {
+                val encoded = URLEncoder.encode(clean, "UTF-8")
+                mirrors.add("https://yandex.ru")
+            } catch (_: Exception) {}
             mirrors.add("https://gh-proxy.org")
-            mirrors.add("https://ghproxy.com")
         } else if (clean.contains("gcore.jsdelivr.net/gh/")) {
             mirrors.add(clean)
             mirrors.add(clean.replace("gcore.jsdelivr.net", "fastly.jsdelivr.net"))
-            mirrors.add(clean.replace("gcore.jsdelivr.net", "testingcf.jsdelivr.net"))
             val rawEquivalent = clean
                 .replace("https://jsdelivr.net", "https://://githubusercontent.com")
                 .replace("@", "/")
             if (!isBlackoutMode) {
                 mirrors.add(rawEquivalent)
             }
-            mirrors.add("https://gh-proxy.org")
+            try {
+                val encoded = URLEncoder.encode(rawEquivalent, "UTF-8")
+                mirrors.add("https://yandex.ru")
+            } catch (_: Exception) {}
         } else {
             mirrors.add(clean)
+            if (isBlackoutMode && !clean.contains("yandex")) {
+                try {
+                    val encoded = URLEncoder.encode(clean, "UTF-8")
+                    mirrors.add("https://yandex.ru")
+                } catch (_: Exception) {}
+            }
         }
         return mirrors.toList()
     }
@@ -99,7 +111,7 @@ object NetworkResolver {
         onLine: (String) -> Unit
     ): Boolean {
         val candidates = buildMirrorUrls(originalUrl, isBlackoutMode)
-        val timeout = if (isBlackoutMode) 4000 else 6500
+        val timeout = if (isBlackoutMode) 4500 else 6500
 
         for (candidate in candidates) {
             try {
