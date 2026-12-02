@@ -9,7 +9,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.URLEncoder
@@ -18,26 +17,29 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 class SmartScoutEngine(private val context: Context) {
-    private val prefs = context.getSharedPreferences("scout_modular_v8", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("scout_crawler_v10", Context.MODE_PRIVATE)
     private val internalScriptFile = File(context.filesDir, "scout_script.js")
     private val offlineCacheFile = File(context.filesDir, "offline_candidates_cache.txt")
 
     private val _buckets = MutableStateFlow<List<CountryBucket>>(emptyList())
     val buckets: StateFlow<List<CountryBucket>> = _buckets
 
-    private val _statusText = MutableStateFlow("Готов (Раздельный поиск + Стоп)")
+    private val _statusText = MutableStateFlow("Готов (Рекурсивный краулер + Анти-фриз)")
     val statusText: StateFlow<String> = _statusText
 
     private val _isScanning = MutableStateFlow(false)
     val isScanning: StateFlow<Boolean> = _isScanning
 
     private var activeScanJob: Job? = null
+    private val fullFoundStorage = ConcurrentHashMap<String, VpnNode>()
 
     val defaultScriptTemplate = """
 var CONFIG = {
-    workers: 40,
-    maxPerFile: 8000,
-    maxQueue: 35000,
+    workers: 45,
+    maxCrawlDepth: 2,
+    maxReposToScan: 90,
+    maxFilesPerRepo: 35,
+    maxQueue: 60000,
     whitePrefixesByCountry: {
         "RU": [
             "188.225.", "5.35.", "85.193.", "176.57.", "91.210.", "72.56.", "147.45.", "109.73.", "94.241.", "82.146.", "212.233.",
@@ -52,65 +54,50 @@ var CONFIG = {
         "RU": ["timeweb", "vk", "mail.ru", "yandex", "selectel", "ddos-guard", "cloud technologies", "cloud.ru", "edgecenter", "qrator", "miran", "beget", "firstvds", "reg.ru", "g-core", "rostelecom", "mts", "megafon", "beeline"]
     },
     blockedExitCountries: ["CN", "IR", "KP", "TM", "BY"],
-    queries: [
-        "white+cidr+ru", "white+sni+ru", "vless+white+list+russia", "vless+ru+relay",
-        "vless+yandex+reality", "vless+vk+cloud", "vless+timeweb", "vless+selectel",
-        "vless+ddos-guard", "v2ray+bypass+russia", "vless+reality+sub+2026", "hysteria2+russia+whitelist"
+    seedUrls: [
+        "https://github.com",
+        "https://github.com",
+        "https://github.com",
+        "https://github.com",
+        "https://github.com",
+        "https://github.com",
+        "https://github.com",
+        "https://github.com",
+        "https://gitlab.com",
+        "https://gitlab.com",
+        "https://github.com",
+        "https://t.me", "https://t.me", "https://t.me", "https://t.me"
     ],
-    repos: [
+    seedRepos: [
         "igareck/vpn-configs-for-russia", "whoahaow/rjsxrd", "Andrejewild/bypass-whitelist",
         "RKPchannel/RKP_bypass_configs", "indelingDanil/MyAppVPN-sub", "happ-tmn/happ-tmn-sub",
         "aviamastersgh/vpn-free-russia", "Romaxa55/MegaV_Public", "Stintik-123/StintikVPN",
         "BROadmin/BROray", "0xRadikal/Free-v2ray-Configs", "peasoft/NoMoreWalls",
         "Leon406/SubCrawler", "NiREvil/vless", "Kwinshadow/TelegramV2rayCollector",
-        "ZywChannel/free", "mfuu/v2ray", "Edsel-Rahimi/Ariston", "cbusifabcap/daily_free_vpn"
-    ],
-    streams: [
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net",
-        "https://jsdelivr.net"
+        "ZywChannel/free", "mfuu/v2ray", "barry-far/V2ray-Configs", "Epodonios/v2ray-configs",
+        "yebekhe/TelegramV2rayCollector", "soroushmirzaei/telegram-configs-collector",
+        "Surfboardv2ray/TGParse", "MrMohebi/xray-proxy-grabber-telegram", "mahdibland/V2RayAggregator"
     ]
 };
 function getScoutConfig() { return JSON.stringify(CONFIG); }
-function buildSearchUrls() {
-    var urls = [
-        "https://gitlab.com",
-        "https://github.com",
-        "https://github.com"
-    ];
-    for (var i = 0; i < CONFIG.queries.length; i++) {
-        urls.push("https://github.com" + CONFIG.queries[i] + "&type=repositories&s=updated&o=desc");
-    }
-    return JSON.stringify(urls);
-}
     """.trimIndent()
+    fun getAllNodesForBucket(countryCode: String): List<VpnNode> {
+        val all = fullFoundStorage.values.toList()
+        return when (countryCode) {
+            "BS_REAL" -> all.filter { it.isBypassBs }.sortedWith(compareBy({ it.isFallbackOnly }, { it.pingMs }))
+            "SLOW_RESERVE" -> all.filter { !it.isBypassBs && it.isFallbackOnly }.sortedBy { it.pingMs }
+            else -> all.filter { !it.isBypassBs && !it.isFallbackOnly && it.countryCode == countryCode }.sortedBy { it.pingMs }
+        }
+    }
+
     fun stopScan() {
         activeScanJob?.cancel()
         activeScanJob = null
         _isScanning.value = false
-        val bsTotal = _buckets.value.firstOrNull { it.countryCode == "BS_REAL" }?.nodes?.size ?: 0
-        val allTotal = _buckets.value.sumOf { it.nodes.size }
+        val bsTotal = fullFoundStorage.values.count { it.isBypassBs }
+        val allTotal = fullFoundStorage.size
         _statusText.value = "⏹ Остановлено! Сохранено: БС $bsTotal | Всего $allTotal"
-        NetworkResolver.log("⏹ Поиск остановлен пользователем. Найденные серверы сохранены на экране.")
+        NetworkResolver.log("⏹ Поиск остановлен. Все $allTotal серверов готовы к копированию.")
     }
 
     fun detectCurrentRegionCode(): String {
@@ -123,13 +110,11 @@ function buildSearchUrls() {
                 !simIso.isNullOrBlank() && simIso.length == 2 -> simIso
                 else -> "RU"
             }
-        } catch (_: Throwable) {
-            "RU"
-        }
+        } catch (_: Throwable) { "RU" }
     }
 
     fun getActiveScriptName(): String =
-        prefs.getString("script_label", "Встроенный модуль (scout_script.js)") ?: "Встроенный модуль"
+        prefs.getString("script_label", "Встроенный краулер (scout_script.js)") ?: "Встроенный краулер"
 
     fun getScriptText(): String {
         val uriStr = prefs.getString("external_script_uri", null)
@@ -164,27 +149,25 @@ function buildSearchUrls() {
             true
         } catch (_: Throwable) { false }
     }
-
-    private data class RuntimeConfig(
-        val workers: Int, val maxPerFile: Int, val maxQueue: Int,
+    private data class CrawlerConfig(
+        val workers: Int, val maxCrawlDepth: Int, val maxReposToScan: Int, val maxFilesPerRepo: Int, val maxQueue: Int,
         val whitePrefixes: List<String>, val whiteIsps: List<String>, val blockedCountries: Set<String>,
-        val repos: List<String>, val streams: List<String>, val searchUrls: List<String>
+        val seedUrls: List<String>, val seedRepos: List<String>
     )
 
-    private suspend fun callJsFunction(scriptCode: String, jsCall: String): String = withContext(Dispatchers.Main) {
+    private suspend fun callJsConfig(scriptCode: String): String = withContext(Dispatchers.Main) {
         val deferred = CompletableDeferred<String>()
         try {
             val webView = WebView(context)
             webView.settings.javaScriptEnabled = true
-            webView.evaluateJavascript("$scriptCode\n;$jsCall;") { res -> deferred.complete(res ?: "{}"); webView.destroy() }
+            webView.evaluateJavascript("$scriptCode\n;getScoutConfig();") { res -> deferred.complete(res ?: "{}"); webView.destroy() }
         } catch (_: Throwable) { deferred.complete("{}") }
         val raw = withTimeoutOrNull(3500L) { deferred.await() } ?: "{}"
         if (raw.startsWith("\"") && raw.endsWith("\"")) try { JSONObject("{\"v\":$raw}").getString("v") } catch (_: Exception) { raw } else raw
     }
 
-    private suspend fun loadRuntimeFromScript(scriptCode: String, regionCode: String): RuntimeConfig {
-        val cfgJson = callJsFunction(scriptCode, "getScoutConfig()")
-        val urlsJson = callJsFunction(scriptCode, "buildSearchUrls()")
+    private suspend fun loadRuntimeConfig(scriptCode: String, regionCode: String): CrawlerConfig {
+        val cfgJson = callJsConfig(scriptCode)
         return try {
             val obj = JSONObject(cfgJson)
             fun readArr(o: JSONObject?, key: String): List<String> {
@@ -193,25 +176,20 @@ function buildSearchUrls() {
             }
             val prefMap = obj.optJSONObject("whitePrefixesByCountry")
             val ispMap = obj.optJSONObject("whiteIspsByCountry")
-
-            val searchList = try {
-                val arr = JSONArray(urlsJson)
-                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-            } catch (_: Exception) { emptyList() }
-
-            RuntimeConfig(
-                obj.optInt("workers", 40).coerceIn(8, 120),
-                obj.optInt("maxPerFile", 8000).coerceIn(50, 20000),
-                obj.optInt("maxQueue", 35000).coerceIn(500, 60000),
+            CrawlerConfig(
+                obj.optInt("workers", 45).coerceIn(10, 120),
+                obj.optInt("maxCrawlDepth", 2).coerceIn(1, 3),
+                obj.optInt("maxReposToScan", 90).coerceIn(10, 300),
+                obj.optInt("maxFilesPerRepo", 35).coerceIn(5, 150),
+                obj.optInt("maxQueue", 60000).coerceIn(1000, 150000),
                 readArr(prefMap, regionCode),
                 readArr(ispMap, regionCode),
                 readArr(obj, "blockedExitCountries").map { it.uppercase() }.toSet(),
-                readArr(obj, "repos"),
-                readArr(obj, "streams"),
-                searchList
+                readArr(obj, "seedUrls"),
+                readArr(obj, "seedRepos")
             )
         } catch (_: Exception) {
-            RuntimeConfig(40, 8000, 35000, emptyList(), emptyList(), setOf("CN", "IR", "KP", "TM", "BY"), emptyList(), emptyList(), emptyList())
+            CrawlerConfig(45, 2, 90, 35, 60000, emptyList(), emptyList(), setOf("CN", "IR", "KP", "TM", "BY"), emptyList(), emptyList())
         }
     }
 
@@ -222,7 +200,7 @@ function buildSearchUrls() {
 
     private fun evaluateNodeRules(
         input: SpeedAndTunnelTester.NodeDecisionInput,
-        cfg: RuntimeConfig,
+        cfg: CrawlerConfig,
         currentRegion: String,
         bsOnlyMode: Boolean
     ): SpeedAndTunnelTester.NodeDecisionOutput {
@@ -230,23 +208,22 @@ function buildSearchUrls() {
         if (cfg.blockedCountries.contains(code)) {
             return SpeedAndTunnelTester.NodeDecisionOutput(false, false, false, true)
         }
-
         val isp = input.isp.lowercase()
         val ip = input.resolvedIp
+        val sni = input.sni.lowercase()
+        val uri = input.rawUri.lowercase()
 
         val isWhitePrefix = cfg.whitePrefixes.any { ip.startsWith(it) }
         val isWhiteIsp = cfg.whiteIsps.any { isp.contains(it) }
-        val isRealBsBreakthrough = isWhitePrefix || isWhiteIsp || input.isBlackoutMode
+        val hasBsKeyword = listOf("yandex", "vk.com", "mail.ru", "gosuslugi", "sber", "ozon", "wildberries", "whitelist", "white", "bypass", "relay", "bridge", "бс", "обход", "rus", "russia", "msk", "spb").any { sni.contains(it) || uri.contains(it) }
+        val isRealBsBreakthrough = isWhitePrefix || isWhiteIsp || hasBsKeyword || input.isBlackoutMode
 
-        // Если включен режим «ТОЛЬКО БС-ПРОБИВ» — отсекаем любой узел, не являющийся белым облаком!
         if (bsOnlyMode && !isRealBsBreakthrough) {
             return SpeedAndTunnelTester.NodeDecisionOutput(false, false, false, true)
         }
-
         if (code == currentRegion && !isRealBsBreakthrough) {
             return SpeedAndTunnelTester.NodeDecisionOutput(false, false, false, true)
         }
-
         val isAi = listOf("hetzner", "ovh", "digitalocean", "leaseweb", "aeza", "vultr", "linode", "akamai", "scaleway", "contabo", "ionos", "oracle", "amazon", "google", "cloudflare").any { isp.contains(it) } || input.protocol.contains("REALITY") || isRealBsBreakthrough
         val isFast = (input.estimatedMbps >= (input.targetMinSpeedMbps * 0.55f) && input.pingMs <= 280L) || input.pingMs <= 180L || isRealBsBreakthrough
         return SpeedAndTunnelTester.NodeDecisionOutput(true, isRealBsBreakthrough, isAi, !isFast)
@@ -256,27 +233,23 @@ function buildSearchUrls() {
         activeScanJob = scope.launch(Dispatchers.IO) {
             try {
                 _isScanning.value = true
+                fullFoundStorage.clear()
                 _buckets.value = emptyList()
 
                 val regionCode = detectCurrentRegionCode()
-                val modeTitle = if (bsOnlyMode) "ТОЛЬКО БС-ПРОБИВ" else "ОБЩИЙ ПОИСК (МИР + БС)"
-                _statusText.value = "[$regionCode] $modeTitle: проверка сети..."
+                val modeTitle = if (bsOnlyMode) "ТОЛЬКО БС-ПРОБИВ" else "ГЛУБОКИЙ ПОИСК (МИР + БС)"
+                _statusText.value = "[$regionCode] $modeTitle: запуск краулера..."
 
                 val isBlackout = detectBlackoutMode()
-                if (isBlackout) {
-                    NetworkResolver.log("⚠️ РЕГИОН [$regionCode]: ГЛУШИЛКА МОБ. СЕТИ! Режим: $modeTitle")
-                } else {
-                    NetworkResolver.log("✅ РЕГИОН [$regionCode]: Штатная сеть. Режим: $modeTitle")
-                }
+                NetworkResolver.log(if (isBlackout) "⚠️ ГЛУШИЛКА МОБ. СЕТИ! Включен пробив через Яндекс-шлюз + кэш" else "✅ Штатная сеть. Запуск глубокого обхода ресурсов")
 
-                val cfg = loadRuntimeFromScript(getScriptText(), regionCode)
+                val cfg = loadRuntimeConfig(getScriptText(), regionCode)
                 val testQueue = Channel<SpeedAndTunnelTester.RawNodeCandidate>(capacity = cfg.maxQueue)
                 val seenNodes = ConcurrentHashMap.newKeySet<String>()
-                val foundNodes = ConcurrentHashMap<String, VpnNode>()
                 val visitedUrls = ConcurrentHashMap.newKeySet<String>()
+                val discoveredRepos = ConcurrentHashMap.newKeySet<String>().apply { addAll(cfg.seedRepos) }
                 val newCacheUris = ConcurrentHashMap.newKeySet<String>()
                 val queuedCounter = AtomicInteger(0)
-                val filesProcessed = AtomicInteger(0)
                 val linkRegex = Regex("""(vless|hysteria2|hy2|trojan)://[^\s"'<>]+""")
 
                 fun enqueueRawLine(line: String, saveToCache: Boolean): Boolean {
@@ -285,7 +258,7 @@ function buildSearchUrls() {
                         val cleanUri = m.value.replace("&amp;", "&").trim()
                         val parsed = SpeedAndTunnelTester.parseAndFilterProtocol(cleanUri)
                         if (parsed != null && seenNodes.add("${parsed.host}:${parsed.port}")) {
-                            if (saveToCache && newCacheUris.size < 8000) newCacheUris.add(cleanUri)
+                            if (saveToCache && newCacheUris.size < 15000) newCacheUris.add(cleanUri)
                             if (testQueue.trySend(parsed).isSuccess) {
                                 queuedCounter.incrementAndGet()
                                 addedAny = true
@@ -295,16 +268,14 @@ function buildSearchUrls() {
                     return addedAny
                 }
 
-                fun streamFile(url: String, label: String = "", limit: Int = cfg.maxPerFile) {
-                    if (!visitedUrls.add(url)) return
-                    var added = 0
-                    val ok = NetworkResolver.streamLinesWithMirrors(url, isBlackoutMode = isBlackout) { line ->
-                        if (added >= limit || queuedCounter.get() >= cfg.maxQueue) return@streamLinesWithMirrors
-                        if (enqueueRawLine(line, saveToCache = true)) added++
-                    }
-                    if (ok) {
-                        filesProcessed.incrementAndGet()
-                        if (added > 0) NetworkResolver.log("${if (label.isNotBlank()) "[$label] " else ""}+$added нод: ${url.substringAfter("://").take(35)}")
+                val uiUpdaterJob = launch {
+                    while (isActive) {
+                        delay(1500L)
+                        if (fullFoundStorage.isNotEmpty()) {
+                            updateBucketsSnapshot(fullFoundStorage.values.toList(), isBlackout)
+                            val bsCount = fullFoundStorage.values.count { it.isBypassBs }
+                            _statusText.value = if (bsOnlyMode) "🛡️ БС-краулер: $bsCount БС (в очереди ${queuedCounter.get()})..." else "🌍 Краулер: БС $bsCount | Всего ${fullFoundStorage.size}..."
+                        }
                     }
                 }
 
@@ -316,69 +287,68 @@ function buildSearchUrls() {
                                 val node = SpeedAndTunnelTester.testNodePerformance(cand, targetSpeedMbps, isBlackout) {
                                     evaluateNodeRules(it, cfg, regionCode, bsOnlyMode)
                                 }
-                                if (node != null) {
-                                    foundNodes["${node.host}:${node.port}"] = node
-                                    updateBucketsLive(foundNodes.values.toList(), isBlackout = isBlackout)
-                                    val bsCount = foundNodes.values.count { it.isBypassBs }
-                                    _statusText.value = if (bsOnlyMode) {
-                                        "🛡️ БС-поиск: найдено $bsCount живых БС-мостов..."
-                                    } else {
-                                        "🌍 Поиск: БС $bsCount | Всего живых ${foundNodes.size}..."
-                                    }
-                                }
+                                if (node != null) fullFoundStorage["${node.host}:${node.port}"] = node
                             }
                         }
                     }.joinAll()
                 }
 
+                suspend fun crawlResourceRecursive(url: String, depth: Int) {
+                    if (depth > cfg.maxCrawlDepth || queuedCounter.get() >= cfg.maxQueue) return
+                    if (!visitedUrls.add(url)) return
+
+                    var nodesFoundInDoc = 0
+                    val nestedLinks = linkedSetOf<String>()
+
+                    val ok = NetworkResolver.streamLinesWithMirrors(url, isBlackoutMode = isBlackout) { line ->
+                        if (queuedCounter.get() >= cfg.maxQueue) return@streamLinesWithMirrors
+                        if (enqueueRawLine(line, saveToCache = true)) nodesFoundInDoc++
+                        if (depth < cfg.maxCrawlDepth) {
+                            extractNestedUrls(line).forEach { nestedLinks.add(it) }
+                            extractRepoNamesFromHtml(line).forEach { discoveredRepos.add(it) }
+                        }
+                    }
+
+                    if (ok) {
+                        if (nodesFoundInDoc > 0) NetworkResolver.log("[Глуб.$depth] +$nodesFoundInDoc нод: ${url.substringAfter("://").take(38)}")
+                        if (nestedLinks.isNotEmpty() && depth < cfg.maxCrawlDepth) {
+                            coroutineScope {
+                                nestedLinks.take(20).map { nextUrl -> async { crawlResourceRecursive(nextUrl, depth + 1) } }.awaitAll()
+                            }
+                        }
+                    }
+                }
+
                 val scoutJob = launch {
                     if (offlineCacheFile.exists()) {
                         try {
-                            val cachedLines = offlineCacheFile.readLines()
                             var fromCache = 0
-                            for (cLine in cachedLines) {
+                            for (cLine in offlineCacheFile.readLines()) {
                                 if (queuedCounter.get() >= cfg.maxQueue) break
                                 if (enqueueRawLine(cLine, saveToCache = false)) fromCache++
                             }
-                            if (fromCache > 0) NetworkResolver.log("[ОФЛАЙН-КЭШ] Поднято $fromCache узлов из локальной памяти")
+                            if (fromCache > 0) NetworkResolver.log("[ОФЛАЙН-КЭШ] Поднято $fromCache узлов")
                         } catch (_: Throwable) {}
                     }
 
-                    val repos = ConcurrentHashMap.newKeySet<String>().apply { addAll(cfg.repos) }
                     coroutineScope {
-                        val sJob = async { cfg.streams.map { u -> async { streamFile(u) } }.awaitAll() }
-                        val qJob = async {
-                            cfg.searchUrls.map { u ->
-                                async {
-                                    val targetUrl = if (isBlackout && !u.contains("yandex")) {
-                                        "https://yandex.ru" + URLEncoder.encode(u, "UTF-8")
-                                    } else u
-                                    NetworkResolver.fetchText(targetUrl, timeoutMs = 5500)?.let { body ->
-                                        extractRepoNamesFromHtml(body).take(12).forEach { repos.add(it) }
-                                        extractSubscriptionFileUrls(body).take(10).forEach { streamFile(it, "Search") }
-                                    }
-                                }
-                            }.awaitAll()
-                        }
-                        awaitAll(sJob, qJob)
+                        cfg.seedUrls.map { seed ->
+                            async {
+                                val target = if (isBlackout && !seed.contains("yandex")) "https://yandex.ru" + URLEncoder.encode(seed, "UTF-8") else seed
+                                crawlResourceRecursive(target, 0)
+                            }
+                        }.awaitAll()
                     }
 
+                    NetworkResolver.log("Краулер нашел ${discoveredRepos.size} репозиториев. Обходим дерево всех файлов...")
+
+                    val ghApi = "https://" + listOf("api", "github", "com").joinToString(".")
                     val ghCdn = "https://" + listOf("gcore", "jsdelivr", "net").joinToString(".") + "/gh"
-                    val ghRaw = "https://" + listOf("raw", "githubusercontent", "com").joinToString(".")
                     coroutineScope {
-                        repos.take(55).map { repo ->
+                        discoveredRepos.take(cfg.maxReposToScan).map { repo ->
                             async {
-                                val rawUrl = "$ghRaw/$repo/main/README.md"
-                                val yandexReadme = "https://yandex.ru" + URLEncoder.encode(rawUrl, "UTF-8")
-                                val readme = if (isBlackout) {
-                                    NetworkResolver.fetchText("$ghCdn/$repo@main/README.md", timeoutMs = 4500)
-                                        ?: NetworkResolver.fetchText(yandexReadme, timeoutMs = 5500)
-                                } else {
-                                    NetworkResolver.fetchText("$ghCdn/$repo@main/README.md", timeoutMs = 4500)
-                                        ?: NetworkResolver.fetchText("$ghCdn/$repo@master/README.md", timeoutMs = 4500)
-                                        ?: NetworkResolver.fetchText(rawUrl, timeoutMs = 4500)
-                                }
-                                readme?.let { txt -> extractSubscriptionFileUrls(txt).take(10).map { sub -> async { streamFile(sub) } }.awaitAll() }
+                                val treeUrls = fetchAllRepoFileUrls(ghApi, ghCdn, repo, cfg.maxFilesPerRepo)
+                                treeUrls.map { fileUrl -> async { crawlResourceRecursive(fileUrl, 1) } }.awaitAll()
                             }
                         }.awaitAll()
                     }
@@ -387,31 +357,56 @@ function buildSearchUrls() {
 
                 scoutJob.join()
                 testersJob.join()
+                uiUpdaterJob.cancel()
 
-                if (newCacheUris.size >= 50) {
-                    try {
-                        offlineCacheFile.writeText(newCacheUris.joinToString("\n"))
-                    } catch (_: Throwable) {}
+                if (newCacheUris.size >= 100) {
+                    try { offlineCacheFile.writeText(newCacheUris.joinToString("\n")) } catch (_: Throwable) {}
                 }
 
-                updateBucketsLive(foundNodes.values.toList(), isBlackout = isBlackout)
-                val bsTotal = foundNodes.values.count { it.isBypassBs }
-                _statusText.value = if (foundNodes.isEmpty()) {
-                    "[$regionCode] Потоков: ${filesProcessed.get()}. Живых туннелей не найдено."
-                } else {
-                    "[$regionCode] Готово! БС-пробив: $bsTotal | Обычных: ${foundNodes.size - bsTotal}"
-                }
+                updateBucketsSnapshot(fullFoundStorage.values.toList(), isBlackout)
+                val bsTotal = fullFoundStorage.values.count { it.isBypassBs }
+                _statusText.value = "[$regionCode] Готово! БС: $bsTotal | Всего: ${fullFoundStorage.size}"
             } finally {
                 _isScanning.value = false
             }
         }
     }
-    private fun extractSubscriptionFileUrls(text: String): List<String> =
+    private fun fetchAllRepoFileUrls(ghApi: String, ghCdn: String, repo: String, maxFiles: Int): List<String> {
+        val result = linkedSetOf<String>()
+        result.add("$ghCdn/$repo@main/README.md")
+        try {
+            val treeJson = NetworkResolver.fetchText("$ghApi/repos/$repo/git/trees/main?recursive=1", silent = true, timeoutMs = 4000)
+                ?: NetworkResolver.fetchText("$ghApi/repos/$repo/git/trees/master?recursive=1", silent = true, timeoutMs = 4000)
+            if (treeJson != null) {
+                val treeArr = JSONObject(treeJson).optJSONArray("tree")
+                val branch = if (treeJson.contains("\"main\"")) "main" else "master"
+                if (treeArr != null) {
+                    for (i in 0 until treeArr.length()) {
+                        if (result.size >= maxFiles) break
+                        val item = treeArr.optJSONObject(i) ?: continue
+                        if (item.optString("type") == "blob") {
+                            val path = item.optString("path")
+                            val lower = path.lowercase()
+                            val isDataFile = lower.endsWith(".txt") || lower.endsWith(".json") || lower.endsWith(".yaml") ||
+                                    lower.endsWith(".yml") || lower.endsWith(".conf") || lower.endsWith(".list") || !path.contains(".")
+                            if (isDataFile && !lower.contains("license") && !lower.contains("gitignore")) {
+                                result.add("$ghCdn/$repo@$branch/$path")
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return result.toList()
+    }
+
+    private fun extractNestedUrls(text: String): List<String> =
         Regex("""https?://[^\s"'<>()\[\]]+""").findAll(text).map { it.value.trimEnd('.', ',', ';') }.filter { url ->
             val l = url.lowercase()
-            (l.contains("githubusercontent") || l.contains("jsdelivr") || l.contains("gitlab") || l.contains("gist") || l.contains("workers.dev") || l.contains("pages.dev")) &&
-                    (l.endsWith(".txt") || l.contains("sub") || l.contains("reality") || l.contains("hysteria") || l.contains("vless") || l.contains("bypass") || l.contains("white") || l.contains("raw")) &&
-                    !l.endsWith(".png") && !l.endsWith(".jpg") && !l.endsWith(".svg") && !l.endsWith(".md")
+            (l.contains("githubusercontent") || l.contains("jsdelivr") || l.contains("gitlab") ||
+                    l.contains("gist") || l.contains("workers.dev") || l.contains("pages.dev") ||
+                    l.contains("t.me/s/") || l.contains("rentry") || l.contains("pastebin") || l.contains("codeberg")) &&
+                    !l.endsWith(".png") && !l.endsWith(".jpg") && !l.endsWith(".svg") && !l.endsWith(".apk") && !l.endsWith(".zip")
         }.distinct().toList()
 
     private fun extractRepoNamesFromHtml(html: String): List<String> {
@@ -421,33 +416,29 @@ function buildSearchUrls() {
             .filter { !blacklist.contains(it.substringBefore("/").lowercase()) && !it.contains(".") }.distinct().toList()
     }
 
-    private fun updateBucketsLive(nodes: List<VpnNode>, isBlackout: Boolean) {
+    private fun updateBucketsSnapshot(nodes: List<VpnNode>, isBlackout: Boolean) {
         val result = mutableListOf<CountryBucket>()
 
-        val bsNodes = nodes.filter { it.isBypassBs }
+        val allBs = nodes.filter { it.isBypassBs }
             .sortedWith(compareBy({ it.isFallbackOnly }, { it.pingMs }, { -it.priorityScore }))
-        if (bsNodes.isNotEmpty()) {
-            val title = if (isBlackout) {
-                "БС-ПРОБИВ (Проверено вживую через глушилку!)"
-            } else {
-                "БС-ПРОБИВ (Белые облака / Готовы к глушилкам)"
-            }
+        if (allBs.isNotEmpty()) {
+            val title = if (isBlackout) "БС-ПРОБИВ (Проверено через глушилку • всего ${allBs.size})" else "БС-ПРОБИВ (Белые облака + SNI • всего ${allBs.size})"
             result.add(
                 CountryBucket(
                     countryCode = "BS_REAL",
                     countryName = title,
                     flag = "🛡️",
-                    nodes = bsNodes,
+                    nodes = allBs.take(250),
                     health = RegionHealth.WHITE_LIST_BS,
-                    minPing = bsNodes.minOf { it.pingMs },
-                    maxSpeedMbps = bsNodes.maxOf { it.estimatedMbps },
-                    avgLoadPercent = bsNodes.map { it.loadPercent }.average().toInt()
+                    minPing = allBs.minOf { it.pingMs },
+                    maxSpeedMbps = allBs.maxOf { it.estimatedMbps },
+                    avgLoadPercent = allBs.map { it.loadPercent }.average().toInt()
                 )
             )
         }
 
-        val fastNormalNodes = nodes.filter { !it.isBypassBs && !it.isFallbackOnly }
-        val countryBuckets = fastNormalNodes.groupBy { it.countryCode }.mapNotNull { (code, list) ->
+        val fastNormal = nodes.filter { !it.isBypassBs && !it.isFallbackOnly }
+        val countryBuckets = fastNormal.groupBy { it.countryCode }.mapNotNull { (code, list) ->
             val f = list.firstOrNull() ?: return@mapNotNull null
             val s = list.sortedWith(compareBy({ it.pingMs }, { -it.priorityScore }))
             val minP = s.minOf { it.pingMs }
@@ -456,23 +447,22 @@ function buildSearchUrls() {
                 s.size >= 3 && minP < 115L && avgL <= 45 -> RegionHealth.EXCELLENT
                 else -> RegionHealth.MODERATE
             }
-            CountryBucket(code, f.countryName, f.flag, s, h, minP, s.maxOf { it.estimatedMbps }, avgL)
+            CountryBucket(code, "${f.countryName} (всего ${s.size})", f.flag, s.take(250), h, minP, s.maxOf { it.estimatedMbps }, avgL)
         }.sortedWith(compareBy({ it.health.ordinal }, { it.minPing }))
         result.addAll(countryBuckets)
 
-        val slowReserveNodes = nodes.filter { !it.isBypassBs && it.isFallbackOnly }
-            .sortedBy { it.pingMs }
-        if (slowReserveNodes.isNotEmpty()) {
+        val slowReserve = nodes.filter { !it.isBypassBs && it.isFallbackOnly }.sortedBy { it.pingMs }
+        if (slowReserve.isNotEmpty()) {
             result.add(
                 CountryBucket(
                     countryCode = "SLOW_RESERVE",
-                    countryName = "Перегруженные / Медленные (В запас на будущее)",
+                    countryName = "Перегруженные / Медленные (всего ${slowReserve.size})",
                     flag = "🔴",
-                    nodes = slowReserveNodes,
+                    nodes = slowReserve.take(250),
                     health = RegionHealth.DEGRADED,
-                    minPing = slowReserveNodes.minOf { it.pingMs },
-                    maxSpeedMbps = slowReserveNodes.maxOf { it.estimatedMbps },
-                    avgLoadPercent = slowReserveNodes.map { it.loadPercent }.average().toInt()
+                    minPing = slowReserve.minOf { it.pingMs },
+                    maxSpeedMbps = slowReserve.maxOf { it.estimatedMbps },
+                    avgLoadPercent = slowReserve.map { it.loadPercent }.average().toInt()
                 )
             )
         }
