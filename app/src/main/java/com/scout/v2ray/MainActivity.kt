@@ -66,17 +66,10 @@ class MainActivity : ComponentActivity() {
                             putExtra(ScoutForegroundService.EXTRA_SPEED, speed)
                             putExtra(ScoutForegroundService.EXTRA_BS_ONLY, bsOnly)
                         }
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                            startForegroundService(intent)
-                        } else {
-                            startService(intent)
-                        }
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
                     },
                     onStopBackgroundScan = {
-                        val stopIntent = Intent(this, ScoutForegroundService::class.java).apply {
-                            action = ScoutForegroundService.ACTION_STOP
-                        }
-                        startService(stopIntent)
+                        startService(Intent(this, ScoutForegroundService::class.java).apply { action = ScoutForegroundService.ACTION_STOP })
                     },
                     onKillApp = {
                         stopService(Intent(this, ScoutForegroundService::class.java))
@@ -106,32 +99,32 @@ fun ScoutMainScreen(
     var showScriptDialog by remember { mutableStateOf(false) }
     var scriptInputText by remember { mutableStateOf(engine.getScriptText()) }
     var activeScriptLabel by remember { mutableStateOf(engine.getActiveScriptName()) }
+    var pendingExportNodes by remember { mutableStateOf<List<VpnNode>>(emptyList()) }
 
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    val openScriptLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
+    val openScriptLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            try {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: Throwable) {}
+            try { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Throwable) {}
             if (engine.bindExternalScriptUri(uri)) {
                 scriptInputText = engine.getScriptText()
                 activeScriptLabel = engine.getActiveScriptName()
                 Toast.makeText(context, "Внешний модуль подключен!", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(context, "Ошибка чтения файла", Toast.LENGTH_SHORT).show()
-            }
+            } else Toast.makeText(context, "Ошибка чтения файла", Toast.LENGTH_SHORT).show()
         }
     }
 
-    val exportScriptLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("text/plain")
-    ) { uri ->
-        if (uri != null && engine.exportScriptToUri(uri)) {
-            Toast.makeText(context, "Шаблон сохранен на телефон!", Toast.LENGTH_LONG).show()
+    val exportScriptLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null && engine.exportScriptToUri(uri)) Toast.makeText(context, "Скрипт сохранен!", Toast.LENGTH_LONG).show()
+    }
+
+    val exportNodesLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        if (uri != null && pendingExportNodes.isNotEmpty()) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { w -> pendingExportNodes.forEach { w.write(it.rawUri + "\n") } }
+                Toast.makeText(context, "Сохранено ${pendingExportNodes.size} серверов в файл!", Toast.LENGTH_LONG).show()
+            } catch (_: Throwable) { Toast.makeText(context, "Ошибка записи файла", Toast.LENGTH_SHORT).show() }
         }
     }
 
@@ -141,33 +134,21 @@ fun ScoutMainScreen(
             title = { Text("Модуль поиска (scout_script.js)", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column {
-                    Text(
-                        "Активен: $activeScriptLabel",
-                        fontSize = 11.sp,
-                        color = Color(0xFF81C784)
-                    )
+                    Text("Активен: $activeScriptLabel", fontSize = 11.sp, color = Color(0xFF81C784))
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(
-                            onClick = { exportScriptLauncher.launch("scout_script.js") },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Выгрузить файл", fontSize = 11.sp)
+                        OutlinedButton(onClick = { exportScriptLauncher.launch("scout_script.js") }, modifier = Modifier.weight(1f)) {
+                            Text("Выгрузить JS", fontSize = 11.sp)
                         }
-                        OutlinedButton(
-                            onClick = { openScriptLauncher.launch(arrayOf("*/*")) },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("Загрузить файл", fontSize = 11.sp)
+                        OutlinedButton(onClick = { openScriptLauncher.launch(arrayOf("*/*")) }, modifier = Modifier.weight(1f)) {
+                            Text("Загрузить JS", fontSize = 11.sp)
                         }
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     OutlinedTextField(
                         value = scriptInputText,
                         onValueChange = { scriptInputText = it },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(210.dp),
+                        modifier = Modifier.fillMaxWidth().height(200.dp),
                         textStyle = TextStyle(fontSize = 10.sp, fontFamily = FontFamily.Monospace)
                     )
                 }
@@ -178,15 +159,9 @@ fun ScoutMainScreen(
                     activeScriptLabel = engine.getActiveScriptName()
                     showScriptDialog = false
                     Toast.makeText(context, "Скрипт применен!", Toast.LENGTH_SHORT).show()
-                }) {
-                    Text("Применить")
-                }
+                }) { Text("Применить") }
             },
-            dismissButton = {
-                TextButton(onClick = { showScriptDialog = false }) {
-                    Text("Закрыть")
-                }
-            }
+            dismissButton = { TextButton(onClick = { showScriptDialog = false }) { Text("Закрыть") } }
         )
     }
     Scaffold(
@@ -203,71 +178,33 @@ fun ScoutMainScreen(
                         scriptInputText = engine.getScriptText()
                         activeScriptLabel = engine.getActiveScriptName()
                         showScriptDialog = true
-                    }) {
-                        Icon(
-                            Icons.Default.Code,
-                            contentDescription = "Модуль поиска",
-                            tint = Color(0xFF64B5F6)
-                        )
-                    }
+                    }) { Icon(Icons.Default.Code, contentDescription = "Модуль", tint = Color(0xFF64B5F6)) }
                     IconButton(onClick = { showLogs = !showLogs }) {
-                        Icon(
-                            Icons.Default.Terminal,
-                            contentDescription = "Логи",
-                            tint = if (showLogs) Color(0xFF81C784) else Color.Gray
-                        )
+                        Icon(Icons.Default.Terminal, contentDescription = "Логи", tint = if (showLogs) Color(0xFF81C784) else Color.Gray)
                     }
                     IconButton(onClick = onKillApp) {
-                        Icon(
-                            Icons.Default.PowerSettingsNew,
-                            contentDescription = "Закрыть полностью",
-                            tint = Color(0xFFEF5350)
-                        )
+                        Icon(Icons.Default.PowerSettingsNew, contentDescription = "Выход", tint = Color(0xFFEF5350))
                     }
                 }
             )
         }
     ) { padding ->
-        Column(
-            modifier = Modifier
-                .padding(padding)
-                .fillMaxSize()
-                .padding(horizontal = 12.dp)
-        ) {
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF1E222A)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
+        Column(modifier = Modifier.padding(padding).fillMaxSize().padding(horizontal = 12.dp)) {
+            Card(shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1E222A)), modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = "Порог скорости канала: ${targetSpeed.toInt()} Мбит/с",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Text("Порог скорости: ${targetSpeed.toInt()} Мбит/с", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         Spacer(modifier = Modifier.weight(1f))
-                        Text(
-                            text = if (targetSpeed >= 90f) "Wi-Fi 100M" else "4G / Резерв",
-                            fontSize = 11.sp,
-                            color = Color(0xFF81C784)
-                        )
+                        Text(if (targetSpeed >= 90f) "Wi-Fi 100M" else "4G / Резерв", fontSize = 11.sp, color = Color(0xFF81C784))
                     }
-                    Slider(
-                        value = targetSpeed,
-                        onValueChange = { targetSpeed = it },
-                        valueRange = 20f..110f
-                    )
+                    Slider(value = targetSpeed, onValueChange = { targetSpeed = it }, valueRange = 20f..110f)
 
                     if (!isScanning) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
                                     NetworkResolver.clearLogs()
-                                    NetworkResolver.log("🛡️ Старт целевого поиска ТОЛЬКО БС-шлюзов...")
+                                    NetworkResolver.log("🛡️ Старт краулера ТОЛЬКО БС-шлюзов...")
                                     onStartBackgroundScan(targetSpeed, true)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B1FA2)),
@@ -281,7 +218,7 @@ fun ScoutMainScreen(
                             Button(
                                 onClick = {
                                     NetworkResolver.clearLogs()
-                                    NetworkResolver.log("🌍 Старт общего поиска (Мир + БС)...")
+                                    NetworkResolver.log("🌍 Старт глубокого поиска (Мир + БС)...")
                                     onStartBackgroundScan(targetSpeed, false)
                                 },
                                 modifier = Modifier.weight(1f),
@@ -306,57 +243,34 @@ fun ScoutMainScreen(
                     }
                 }
             }
-
             if (isScanning) {
                 Spacer(modifier = Modifier.height(6.dp))
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
             AnimatedVisibility(visible = showLogs) {
-                Card(
-                    shape = RoundedCornerShape(10.dp),
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1117)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 8.dp)
-                ) {
+                Card(shape = RoundedCornerShape(10.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1117)), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
                     Column(modifier = Modifier.padding(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Полный журнал (${logs.size} строк)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color(0xFF58A6FF)
-                            )
+                            Text("Полный журнал (${logs.size} строк)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF58A6FF))
                             Spacer(modifier = Modifier.weight(1f))
                             Text(
                                 text = "Копировать весь лог",
                                 fontSize = 11.sp,
                                 color = Color(0xFF81C784),
                                 modifier = Modifier.clickable {
-                                    val fullText = NetworkResolver.getFullLogText()
-                                    clipboard.setText(AnnotatedString(fullText))
+                                    clipboard.setText(AnnotatedString(NetworkResolver.getFullLogText()))
                                     Toast.makeText(context, "Скопировано ${logs.size} строк лога", Toast.LENGTH_SHORT).show()
                                 }
                             )
                         }
                         Spacer(modifier = Modifier.height(4.dp))
                         val logScroll = rememberScrollState()
-                        LaunchedEffect(logs.size) {
-                            logScroll.scrollTo(logScroll.maxValue)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(100.dp)
-                                .verticalScroll(logScroll)
-                        ) {
+                        LaunchedEffect(logs.size) { logScroll.scrollTo(logScroll.maxValue) }
+                        Box(modifier = Modifier.fillMaxWidth().height(95.dp).verticalScroll(logScroll)) {
                             Text(
-                                text = if (logs.isEmpty()) "Выберите режим «Только БС» или «Общий поиск»..." else logs.takeLast(80).joinToString("\n"),
-                                fontSize = 10.sp,
-                                lineHeight = 13.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = Color(0xFFC9D1D9)
+                                text = if (logs.isEmpty()) "Выберите «Только БС» или «Общий поиск»..." else logs.takeLast(80).joinToString("\n"),
+                                fontSize = 10.sp, lineHeight = 13.sp, fontFamily = FontFamily.Monospace, color = Color(0xFFC9D1D9)
                             )
                         }
                     }
@@ -365,10 +279,7 @@ fun ScoutMainScreen(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            LazyColumn(
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
-            ) {
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
                 items(buckets, key = { it.countryCode }) { bucket ->
                     CountryAccordionCard(
                         bucket = bucket,
@@ -376,10 +287,17 @@ fun ScoutMainScreen(
                             clipboard.setText(AnnotatedString(node.rawUri))
                             Toast.makeText(context, "Скопирован ${node.protocol} (${node.pingMs} мс)", Toast.LENGTH_SHORT).show()
                         },
-                        onCopyCountryAll = { list ->
-                            val bundle = list.joinToString("\n") { it.rawUri }
-                            clipboard.setText(AnnotatedString(bundle))
-                            Toast.makeText(context, "Скопировано ${list.size} серверов (${bucket.countryName})", Toast.LENGTH_SHORT).show()
+                        onCopyFullBucket = {
+                            val fullList = engine.getAllNodesForBucket(bucket.countryCode).ifEmpty { bucket.nodes }
+                            val safeList = fullList.take(1500)
+                            clipboard.setText(AnnotatedString(safeList.joinToString("\n") { it.rawUri }))
+                            val note = if (fullList.size > 1500) " (ТОП-1500; все — через «В файл .txt»)" else ""
+                            Toast.makeText(context, "Скопировано ${safeList.size} серверов$note", Toast.LENGTH_LONG).show()
+                        },
+                        onSaveBucketToFile = {
+                            val fullList = engine.getAllNodesForBucket(bucket.countryCode).ifEmpty { bucket.nodes }
+                            pendingExportNodes = fullList
+                            exportNodesLauncher.launch("servers_${bucket.countryCode.lowercase()}.txt")
                         }
                     )
                 }
@@ -391,11 +309,10 @@ fun ScoutMainScreen(
 fun CountryAccordionCard(
     bucket: CountryBucket,
     onCopySingle: (VpnNode) -> Unit,
-    onCopyCountryAll: (List<VpnNode>) -> Unit
+    onCopyFullBucket: () -> Unit,
+    onSaveBucketToFile: () -> Unit
 ) {
-    var expanded by remember {
-        mutableStateOf(bucket.health == RegionHealth.WHITE_LIST_BS)
-    }
+    var expanded by remember { mutableStateOf(bucket.health == RegionHealth.WHITE_LIST_BS) }
 
     val indicatorColor = when (bucket.health) {
         RegionHealth.WHITE_LIST_BS -> Color(0xFFAB47BC)
@@ -405,137 +322,63 @@ fun CountryAccordionCard(
         RegionHealth.FALLBACK -> Color(0xFF29B6F6)
     }
 
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1D24))
-    ) {
+    Card(shape = RoundedCornerShape(12.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFF1A1D24))) {
         Column {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(indicatorColor.copy(alpha = 0.16f))
-                    .clickable { expanded = !expanded }
-                    .padding(14.dp),
+                modifier = Modifier.fillMaxWidth().background(indicatorColor.copy(alpha = 0.16f)).clickable { expanded = !expanded }.padding(14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(12.dp)
-                        .clip(CircleShape)
-                        .background(indicatorColor)
-                )
+                Box(modifier = Modifier.size(12.dp).clip(CircleShape).background(indicatorColor))
                 Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${bucket.flag} ${bucket.countryName}",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
-                    Text(
-                        text = "До ${bucket.maxSpeedMbps.toInt()} Мбит • Мин. ${bucket.minPing} мс • Нагрузка ~${bucket.avgLoadPercent}%",
-                        fontSize = 11.sp,
-                        color = Color.LightGray
-                    )
+                    Text("${bucket.flag} ${bucket.countryName}", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("До ${bucket.maxSpeedMbps.toInt()} Мбит • Мин. ${bucket.minPing} мс • Нагрузка ~${bucket.avgLoadPercent}%", fontSize = 11.sp, color = Color.LightGray)
                 }
-                Surface(
-                    color = indicatorColor.copy(alpha = 0.25f),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        text = "${bucket.nodes.size} шт.",
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = indicatorColor
-                    )
+                Surface(color = indicatorColor.copy(alpha = 0.25f), shape = RoundedCornerShape(8.dp)) {
+                    Text("ТОП ${bucket.nodes.size}", modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = indicatorColor)
                 }
                 Spacer(modifier = Modifier.width(6.dp))
-                Icon(
-                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    contentDescription = null
-                )
+                Icon(imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
             }
 
             AnimatedVisibility(visible = expanded) {
                 Column(modifier = Modifier.padding(10.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = { onCopyCountryAll(bucket.nodes.take(5)) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text("ТОП-5 лучших", fontSize = 11.sp)
-                        }
-                        OutlinedButton(
-                            onClick = { onCopyCountryAll(bucket.nodes) },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onCopyFullBucket, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Все (${bucket.nodes.size})", fontSize = 11.sp)
+                            Text("В буфер (до 1500)", fontSize = 11.sp)
+                        }
+                        OutlinedButton(onClick = onSaveBucketToFile, modifier = Modifier.weight(1f), shape = RoundedCornerShape(8.dp)) {
+                            Icon(Icons.Default.SaveAlt, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("В файл .txt (Все)", fontSize = 11.sp)
                         }
                     }
-
                     Spacer(modifier = Modifier.height(6.dp))
-
                     bucket.nodes.forEach { node ->
                         val loadColor = when {
                             node.loadPercent <= 35 -> Color(0xFF81C784)
                             node.loadPercent <= 65 -> Color(0xFFFFD54F)
                             else -> Color(0xFFE57373)
                         }
-
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                .background(Color(0xFF232730), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).background(Color(0xFF232730), RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        text = "${node.protocol} • ${node.resolvedIp}",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
+                                    Text("${node.protocol} • ${node.resolvedIp}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.weight(1f, fill = false))
                                     if (node.isBlackoutVerified) {
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "🔥 ГЛУШИЛКА OK",
-                                            fontSize = 10.sp,
-                                            color = Color(0xFF69F0AE),
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Text("🔥 ГЛУШИЛКА OK", fontSize = 10.sp, color = Color(0xFF69F0AE), fontWeight = FontWeight.Bold)
                                     } else if (node.isAiReady) {
                                         Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "🤖 ИИ",
-                                            fontSize = 10.sp,
-                                            color = Color(0xFF64B5F6),
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Text("🤖 ИИ", fontSize = 10.sp, color = Color(0xFF64B5F6), fontWeight = FontWeight.Bold)
                                     }
                                 }
-                                Text(
-                                    text = "⚡ ~${node.estimatedMbps.toInt()} Мбит | ⏱ ${node.pingMs} мс | Нагр. ${node.loadPercent}%",
-                                    fontSize = 11.sp,
-                                    color = loadColor,
-                                    maxLines = 1
-                                )
-                                Text(
-                                    text = "Облако: ${node.ispName} • SNI: ${node.sni}",
-                                    fontSize = 10.sp,
-                                    color = Color.Gray,
-                                    maxLines = 1
-                                )
+                                Text("⚡ ~${node.estimatedMbps.toInt()} Мбит | ⏱ ${node.pingMs} мс | Нагр. ${node.loadPercent}%", fontSize = 11.sp, color = loadColor, maxLines = 1)
+                                Text("Облако: ${node.ispName} • SNI: ${node.sni}", fontSize = 10.sp, color = Color.Gray, maxLines = 1)
                             }
                             IconButton(onClick = { onCopySingle(node) }) {
                                 Icon(Icons.Default.ContentCopy, contentDescription = "Копировать", modifier = Modifier.size(18.dp))
