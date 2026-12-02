@@ -33,7 +33,6 @@ object NetworkResolver {
         }
         _logs.value = logQueue.toList()
     }
-
     fun buildMirrorUrls(originalUrl: String, isBlackoutMode: Boolean = false): List<String> {
         val clean = originalUrl.trim()
         val mirrors = linkedSetOf<String>()
@@ -53,7 +52,6 @@ object NetworkResolver {
                 mirrors.add("https://jsdelivr.net")
                 mirrors.add("https://jsdelivr.net")
             }
-            // Белый шлюз Яндекса: пробивает региональные БС-глушилки, когда заблокированы все зарубежные IP
             try {
                 val encoded = URLEncoder.encode(clean, "UTF-8")
                 mirrors.add("https://yandex.ru")
@@ -83,6 +81,7 @@ object NetworkResolver {
         }
         return mirrors.toList()
     }
+
     fun fetchText(urlStr: String, silent: Boolean = false, timeoutMs: Int = 6500): String? {
         return try {
             val conn = URL(urlStr).openConnection() as HttpURLConnection
@@ -104,7 +103,6 @@ object NetworkResolver {
             null
         }
     }
-
     fun streamLinesWithMirrors(
         originalUrl: String,
         isBlackoutMode: Boolean = false,
