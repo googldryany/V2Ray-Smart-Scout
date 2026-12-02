@@ -60,16 +60,23 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 ScoutMainScreen(
                     engine = engine,
-                    onStartBackgroundScan = { speed ->
+                    onStartBackgroundScan = { speed, bsOnly ->
                         val intent = Intent(this, ScoutForegroundService::class.java).apply {
                             action = ScoutForegroundService.ACTION_START
                             putExtra(ScoutForegroundService.EXTRA_SPEED, speed)
+                            putExtra(ScoutForegroundService.EXTRA_BS_ONLY, bsOnly)
                         }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             startForegroundService(intent)
                         } else {
                             startService(intent)
                         }
+                    },
+                    onStopBackgroundScan = {
+                        val stopIntent = Intent(this, ScoutForegroundService::class.java).apply {
+                            action = ScoutForegroundService.ACTION_STOP
+                        }
+                        startService(stopIntent)
                     },
                     onKillApp = {
                         stopService(Intent(this, ScoutForegroundService::class.java))
@@ -85,7 +92,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun ScoutMainScreen(
     engine: SmartScoutEngine,
-    onStartBackgroundScan: (Float) -> Unit,
+    onStartBackgroundScan: (Float, Boolean) -> Unit,
+    onStopBackgroundScan: () -> Unit,
     onKillApp: () -> Unit
 ) {
     val buckets by engine.buckets.collectAsState()
@@ -231,7 +239,7 @@ fun ScoutMainScreen(
                 colors = CardDefaults.cardColors(containerColor = Color(0xFF1E222A)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp)) {
+                Column(modifier = Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             text = "Порог скорости канала: ${targetSpeed.toInt()} Мбит/с",
@@ -250,19 +258,51 @@ fun ScoutMainScreen(
                         onValueChange = { targetSpeed = it },
                         valueRange = 20f..110f
                     )
-                    Button(
-                        onClick = {
-                            NetworkResolver.clearLogs()
-                            NetworkResolver.log("Запуск разведки БС-пробив + мир (порог ${targetSpeed.toInt()} Мбит/с)...")
-                            onStartBackgroundScan(targetSpeed)
-                        },
-                        enabled = !isScanning,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
-                        Icon(Icons.Default.Radar, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (isScanning) "Работает в фоне (можно свернуть)..." else "Найти живые серверы")
+
+                    if (!isScanning) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    NetworkResolver.clearLogs()
+                                    NetworkResolver.log("🛡️ Старт целевого поиска ТОЛЬКО БС-шлюзов...")
+                                    onStartBackgroundScan(targetSpeed, true)
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF7B1FA2)),
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Только БС", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = {
+                                    NetworkResolver.clearLogs()
+                                    NetworkResolver.log("🌍 Старт общего поиска (Мир + БС)...")
+                                    onStartBackgroundScan(targetSpeed, false)
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Общий поиск", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else {
+                        Button(
+                            onClick = { onStopBackgroundScan() },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F)),
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Stop, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Остановить поиск (сохранить найденное)", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -312,7 +352,7 @@ fun ScoutMainScreen(
                                 .verticalScroll(logScroll)
                         ) {
                             Text(
-                                text = if (logs.isEmpty()) "Нажмите «Найти живые серверы» для старта..." else logs.takeLast(80).joinToString("\n"),
+                                text = if (logs.isEmpty()) "Выберите режим «Только БС» или «Общий поиск»..." else logs.takeLast(80).joinToString("\n"),
                                 fontSize = 10.sp,
                                 lineHeight = 13.sp,
                                 fontFamily = FontFamily.Monospace,
