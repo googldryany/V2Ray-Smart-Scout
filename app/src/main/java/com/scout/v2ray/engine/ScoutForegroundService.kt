@@ -20,7 +20,9 @@ class ScoutForegroundService : Service() {
         const val CHANNEL_ID = "scout_bg_channel_v2"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "ACTION_START_SCOUT"
+        const val ACTION_STOP = "ACTION_STOP_SCOUT"
         const val EXTRA_SPEED = "EXTRA_TARGET_SPEED"
+        const val EXTRA_BS_ONLY = "EXTRA_BS_ONLY_MODE"
 
         var engineInstance: SmartScoutEngine? = null
     }
@@ -36,10 +38,19 @@ class ScoutForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_START) {
-            val targetSpeed = intent.getFloatExtra(EXTRA_SPEED, 95f)
-            startForeground(NOTIFICATION_ID, buildNotification("Идет сканирование БС-шлюзов и мира..."))
-            engineInstance?.startScan(targetSpeed, serviceScope)
+        when (intent?.action) {
+            ACTION_START -> {
+                val targetSpeed = intent.getFloatExtra(EXTRA_SPEED, 95f)
+                val bsOnly = intent.getBooleanExtra(EXTRA_BS_ONLY, false)
+                val label = if (bsOnly) "Идет целевой поиск ТОЛЬКО БС-шлюзов..." else "Идет общий поиск (Мир + БС)..."
+                startForeground(NOTIFICATION_ID, buildNotification(label))
+                engineInstance?.startScan(targetSpeed, serviceScope, bsOnlyMode = bsOnly)
+            }
+            ACTION_STOP -> {
+                engineInstance?.stopScan()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
