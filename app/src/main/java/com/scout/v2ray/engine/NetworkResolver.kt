@@ -12,11 +12,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
 
 object NetworkResolver {
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs
     private val logQueue = ConcurrentLinkedQueue<String>()
+    private val lastUiEmitMs = AtomicLong(0L)
 
     fun clearLogs() {
         logQueue.clear()
@@ -28,9 +30,17 @@ object NetworkResolver {
     fun log(msg: String) {
         val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         logQueue.add("[$time] $msg")
-        while (logQueue.size > 600) {
+        while (logQueue.size > 250) {
             logQueue.poll()
         }
+        val now = System.currentTimeMillis()
+        if (now - lastUiEmitMs.get() >= 350L) {
+            lastUiEmitMs.set(now)
+            _logs.value = logQueue.toList()
+        }
+    }
+
+    fun flushLogs() {
         _logs.value = logQueue.toList()
     }
     fun buildMirrorUrls(originalUrl: String, isBlackoutMode: Boolean = false): List<String> {
@@ -82,7 +92,7 @@ object NetworkResolver {
         return mirrors.toList()
     }
 
-    fun fetchText(urlStr: String, silent: Boolean = false, timeoutMs: Int = 6500): String? {
+    fun fetchText(urlStr: String, silent: Boolean = false, timeoutMs: Int = 6000): String? {
         return try {
             val conn = URL(urlStr).openConnection() as HttpURLConnection
             conn.connectTimeout = timeoutMs
@@ -103,6 +113,7 @@ object NetworkResolver {
             null
         }
     }
+
     fun streamLinesWithMirrors(
         originalUrl: String,
         isBlackoutMode: Boolean = false,
