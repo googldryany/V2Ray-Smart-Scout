@@ -8,6 +8,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.Socket
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.util.UUID
@@ -20,6 +21,12 @@ import kotlin.math.abs
 
 object SpeedAndTunnelTester {
     private val geoCache = ConcurrentHashMap<String, GeoDetails>()
+
+    private val quickBsKeywords = listOf(
+        "yandex", "vk.com", "mail.ru", "dzen.ru", "sber", "gosuslugi", "ozon", "wildberries",
+        "mts", "megafon", "beeline", "tele2", "rt.ru", "whitelist", "white", "bypass",
+        "relay", "bridge", "бс", "обход", "russia", "rus", "msk", "spb", "timeweb", "selectel", "ddos-guard"
+    )
 
     fun parseAndFilterProtocol(rawLine: String): RawNodeCandidate? {
         val line = rawLine.trim()
@@ -90,6 +97,9 @@ object SpeedAndTunnelTester {
         try {
             val ip = InetAddress.getByName(candidate.host).hostAddress ?: return@withContext null
 
+            val lowerAll = "${candidate.rawUri} ${candidate.sni}".lowercase()
+            val hasBsHint = quickBsKeywords.any { lowerAll.contains(it) }
+
             val trustAll = arrayOf<TrustManager>(object : X509TrustManager {
                 override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
                 override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {}
@@ -98,26 +108,31 @@ object SpeedAndTunnelTester {
             val sslContext = SSLContext.getInstance("TLSv1.3")
             sslContext.init(null, trustAll, SecureRandom())
 
-            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1250) ?: return@withContext null
-            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1350) ?: return@withContext null
+            // Быстрый TCP+TLS замер (увеличенный таймаут до 2000 мс, чтобы не терять перегруженные БС-мосты)
+            val ping1 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1900)
+                ?: measureTcpConnect(ip, candidate.port, 1600)
+                ?: return@withContext null
+
+            val ping2 = measureSingleTlsHandshake(sslContext, ip, candidate.port, 1900) ?: (ping1 + 45L)
 
             val avgPing = (ping1 + ping2) / 2L
             val jitter = abs(ping1 - ping2)
-            val loadPercent = ((jitter * 1.6f) + (avgPing * 0.11f)).toInt().coerceIn(5, 98)
+            val loadPercent = ((jitter * 1.5f) + (avgPing * 0.10f)).toInt().coerceIn(5, 98)
 
+            // Не теряем узел, даже если ipwho.is забанил по частоте запросов!
             val geo = resolveGeoDetails(ip, isBlackoutMode)
-                ?: if (isBlackoutMode) GeoDetails("LOCAL", "Blackout-Verified-Relay") else return@withContext null
+                ?: GeoDetails(if (hasBsHint || isBlackoutMode) "RU" else "UN", if (hasBsHint) "BS-Candidate" else "Cloud-Node")
 
             val countryMeta = GeoWhitelist.resolveMeta(geo.countryCode)
-                ?: GeoWhitelist.CountryMeta("BS", "Белый шлюз", "🛡️")
+                ?: GeoWhitelist.CountryMeta("BS", "БС / Облако", "🛡️")
 
             val baseBandwidth = when {
                 candidate.protocol.contains("HYSTERIA2") -> 150f
                 candidate.protocol.contains("REALITY") -> 135f
                 else -> 115f
             }
-            val latencyPenalty = (avgPing * 0.25f) + (jitter * 0.45f)
-            val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(5f)
+            val latencyPenalty = (avgPing * 0.25f) + (jitter * 0.40f)
+            val estimatedMbps = (baseBandwidth - latencyPenalty).coerceAtLeast(8f)
 
             val decision = ruleEvaluator(
                 NodeDecisionInput(
@@ -138,15 +153,16 @@ object SpeedAndTunnelTester {
                 )
             )
 
-            if (!decision.accept) return@withContext null
+            val finalIsBs = decision.isBypassBs || hasBsHint
+            if (!decision.accept && !finalIsBs) return@withContext null
 
-            val isSlowReserve = avgPing > 280L || loadPercent > 75 || estimatedMbps < 22f
+            val isSlowReserve = avgPing > 320L || loadPercent > 78 || estimatedMbps < 20f
             val tag = when {
-                decision.isBypassBs -> " [БС-ПРОБИВ]"
+                finalIsBs -> " [БС-ПРОБИВ]"
                 isSlowReserve -> " [ЗАПАС/МЕДЛ.]"
                 else -> ""
             }
-            NetworkResolver.log("ЖИВОЙ [${countryMeta.code}]$tag ${candidate.protocol} | $ip | ${avgPing}мс | ~${estimatedMbps.toInt()}Мбит")
+            NetworkResolver.log("ЖИВОЙ [${countryMeta.code}]$tag ${candidate.protocol} | $ip | ${avgPing}мс")
 
             return@withContext VpnNode(
                 id = UUID.randomUUID().toString(),
@@ -165,14 +181,15 @@ object SpeedAndTunnelTester {
                 loadPercent = loadPercent,
                 estimatedMbps = estimatedMbps,
                 isAiReady = decision.isAiReady,
-                isBypassBs = decision.isBypassBs,
-                isBlackoutVerified = isBlackoutMode && decision.isBypassBs,
+                isBypassBs = finalIsBs,
+                isBlackoutVerified = isBlackoutMode && finalIsBs,
                 isFallbackOnly = isSlowReserve || decision.isFallbackOnly
             )
         } catch (_: Exception) {
             return@withContext null
         }
     }
+
     private fun measureSingleTlsHandshake(sslContext: SSLContext, ip: String, port: Int, timeoutMs: Int): Long? {
         return try {
             val start = System.nanoTime()
@@ -188,9 +205,22 @@ object SpeedAndTunnelTester {
         }
     }
 
+    private fun measureTcpConnect(ip: String, port: Int, timeoutMs: Int): Long? {
+        return try {
+            val start = System.nanoTime()
+            val socket = Socket()
+            socket.connect(InetSocketAddress(ip, port), timeoutMs)
+            val elapsed = (System.nanoTime() - start) / 1_000_000L
+            socket.close()
+            elapsed
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun resolveGeoDetails(ip: String, isBlackoutMode: Boolean): GeoDetails? {
         geoCache[ip]?.let { return it }
-        val timeout = if (isBlackoutMode) 2000 else 4500
+        val timeout = if (isBlackoutMode) 1800 else 3200
         try {
             val t1 = NetworkResolver.fetchText("https://" + listOf("ipwho", "is").joinToString(".") + "/$ip", silent = true, timeoutMs = timeout)
             if (t1 != null) {
@@ -203,20 +233,6 @@ object SpeedAndTunnelTester {
                         geoCache[ip] = details
                         return details
                     }
-                }
-            }
-        } catch (_: Exception) {}
-
-        if (isBlackoutMode) return null
-
-        try {
-            val t2 = NetworkResolver.fetchText("https://" + listOf("api", "country", "is").joinToString(".") + "/$ip", silent = true, timeoutMs = 4000)
-            if (t2 != null) {
-                val code = JSONObject(t2).optString("country")
-                if (code.length == 2) {
-                    val details = GeoDetails(code, "")
-                    geoCache[ip] = details
-                    return details
                 }
             }
         } catch (_: Exception) {}
